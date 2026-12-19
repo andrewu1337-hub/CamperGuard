@@ -8,6 +8,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.camperguard.app.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,7 +24,11 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
 
 /**
  * Built-in HTTP Live Stream & Remote Control server:
@@ -44,10 +49,14 @@ class LiveMjpegServer(
     private val onSnoreToggle: (Boolean) -> Unit,
     private val onSay: (String) -> Unit,
     private val onSwitchCamera: (useFront: Boolean) -> Unit,
-    private val onPlayVoiceFile: (File) -> Unit
+    private val onPlayVoiceFile: (File) -> Unit,
+    private val onLivePcmChunk: (ByteArray) -> Unit
 ) {
+    val httpsPort: Int = 8443
     private var serverSocket: ServerSocket? = null
+    private var httpsServerSocket: SSLServerSocket? = null
     private var acceptJob: Job? = null
+    private var httpsAcceptJob: Job? = null
     private var keepAliveResetJob: Job? = null
     private val activeStreamClients = AtomicInteger(0)
 
@@ -62,6 +71,7 @@ class LiveMjpegServer(
 
     fun start() {
         stop()
+        // 1. Plain HTTP server (port 8080)
         acceptJob = scope.launch(Dispatchers.IO) {
             try {
                 val ss = ServerSocket(port)
@@ -72,7 +82,30 @@ class LiveMjpegServer(
                     launch(Dispatchers.IO) { handleClient(client) }
                 }
             } catch (e: Exception) {
-                Log.w("LiveMjpegServer", "Server stopped: ${e.message}")
+                Log.w("LiveMjpegServer", "HTTP server stopped: ${e.message}")
+            }
+        }
+
+        // 2. HTTPS server (port 8443) — enables live browser microphone (getUserMedia) on Chrome/Safari!
+        httpsAcceptJob = scope.launch(Dispatchers.IO) {
+            try {
+                val ks = KeyStore.getInstance("PKCS12")
+                context.resources.openRawResource(R.raw.live_tls).use { input ->
+                    ks.load(input, "camperguard".toCharArray())
+                }
+                val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+                kmf.init(ks, "camperguard".toCharArray())
+                val sslCtx = SSLContext.getInstance("TLS")
+                sslCtx.init(kmf.keyManagers, null, null)
+                val ss = sslCtx.serverSocketFactory.createServerSocket(httpsPort) as SSLServerSocket
+                ss.reuseAddress = true
+                httpsServerSocket = ss
+                while (isActive && !ss.isClosed) {
+                    val client = ss.accept()
+                    launch(Dispatchers.IO) { handleClient(client) }
+                }
+            } catch (e: Exception) {
+                Log.w("LiveMjpegServer", "HTTPS server stopped: ${e.message}")
             }
         }
     }
@@ -80,11 +113,18 @@ class LiveMjpegServer(
     fun stop() {
         acceptJob?.cancel()
         acceptJob = null
+        httpsAcceptJob?.cancel()
+        httpsAcceptJob = null
         try {
             serverSocket?.close()
         } catch (_: Exception) {
         }
         serverSocket = null
+        try {
+            httpsServerSocket?.close()
+        } catch (_: Exception) {
+        }
+        httpsServerSocket = null
     }
 
     /**
@@ -144,6 +184,15 @@ class LiveMjpegServer(
                     path.startsWith("/stream") -> serveMjpegStream(out)
                     path.startsWith("/audio") -> serveLiveAudioStream(out)
                     path.startsWith("/snapshot.jpg") -> serveSnapshot(out)
+                    method.equals("POST", ignoreCase = true) && path.startsWith("/api/pcm") -> {
+                        if (contentLength in 2..262_144) {
+                            val pcmBytes = readExactBytes(input, contentLength)
+                            onLivePcmChunk(pcmBytes)
+                            sendText(out, "OK")
+                        } else {
+                            sendText(out, "EMPTY")
+                        }
+                    }
                     method.equals("POST", ignoreCase = true) && path.startsWith("/api/talk") -> {
                         if (contentLength in 100..5_000_000) {
                             val audioBytes = readExactBytes(input, contentLength)
@@ -409,11 +458,10 @@ class LiveMjpegServer(
               <img id="liveImg" src="/stream" alt="Live Camera" />
               <div class="hint" id="fpsInfo">🟢 Прямой видеопоток (~15 FPS)</div>
               <div class="row">
-                <button class="green" id="btnAudio" onclick="toggleAudio()">🎧 Слушать звук из автодома</button>
-                <button class="red" id="btnTalk" onclick="toggleTalk()">🎙 Говорить в автодом</button>
+                <button class="green" id="btnAudio" onclick="toggleAudio()">🎧 Слушать автодом</button>
+                <button class="red" id="btnTalk" onclick="toggleLiveMic()">🎙 ТРАНСЛЯЦИЯ ГОЛОСА: ВЫКЛ</button>
               </div>
-              <input type="file" id="voiceFileFallback" accept="audio/*" capture="microphone" style="display:none" onchange="uploadFallbackVoice(this)" />
-              <div class="hint" id="talkStatus"></div>
+              <div class="hint" id="talkStatus">Нажмите «Трансляция голоса», чтобы говорить в реальном времени</div>
               <audio id="liveAudio" style="width:100%;max-width:420px;margin:6px auto;display:none;" controls></audio>
               <div class="row">
                 <button class="orange" onclick="switchCam(0)">📷 Задняя камера</button>
@@ -478,56 +526,76 @@ class LiveMjpegServer(
                     b.className = 'green';
                   }
                 }
-                let mediaRec = null;
-                let voiceChunks = [];
-                let isTalking = false;
-                async function toggleTalk() {
+                let micCtx = null;
+                let micStream = null;
+                let micNode = null;
+                let liveMicOn = false;
+                let pcmQueue = [];
+                let pcmSamples = 0;
+
+                function downsampleTo16k(floatBuf, inRate) {
+                  const ratio = inRate / 16000;
+                  const outLen = Math.floor(floatBuf.length / ratio);
+                  const out = new Int16Array(outLen);
+                  for (let i = 0; i < outLen; i++) {
+                    const s = Math.max(-1, Math.min(1, floatBuf[Math.floor(i * ratio)]));
+                    out[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                  }
+                  return out;
+                }
+
+                async function toggleLiveMic() {
                   const btn = document.getElementById('btnTalk');
                   const st = document.getElementById('talkStatus');
-                  if (!isTalking) {
+                  if (!liveMicOn) {
                     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-                      st.textContent = '🎤 Открываю системный диктофон (для HTTP)...';
-                      document.getElementById('voiceFileFallback').click();
+                      const httpsUrl = 'https://' + location.hostname + ':8443/';
+                      st.innerHTML = '⚠️ Для живого микрофона откройте защищённую ссылку: <a style="color:#58a6ff" href="' + httpsUrl + '">' + httpsUrl + '</a>';
                       return;
                     }
                     try {
-                      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-                      voiceChunks = [];
-                      mediaRec = new MediaRecorder(stream);
-                      mediaRec.ondataavailable = (e) => { if (e.data.size > 0) voiceChunks.push(e.data); };
-                      mediaRec.onstop = async () => {
-                        stream.getTracks().forEach(t => t.stop());
-                        const blob = new Blob(voiceChunks, { type: mediaRec.mimeType || 'audio/webm' });
-                        st.textContent = '📤 Отправляю ваш голос в автодом...';
-                        const ext = (blob.type.includes('mp4') || blob.type.includes('m4a')) ? 'm4a' : (blob.type.includes('ogg') ? 'ogg' : 'webm');
-                        await fetch('/api/talk?ext=' + ext, { method: 'POST', body: blob });
-                        st.textContent = '📢 Голос проигран в автодоме на 100% громкости!';
+                      micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+                      micCtx = new (window.AudioContext || window.webkitAudioContext)();
+                      const src = micCtx.createMediaStreamSource(micStream);
+                      micNode = micCtx.createScriptProcessor(4096, 1, 1);
+                      pcmQueue = [];
+                      pcmSamples = 0;
+                      micNode.onaudioprocess = (e) => {
+                        if (!liveMicOn) return;
+                        const input = e.inputBuffer.getChannelData(0);
+                        const i16 = downsampleTo16k(input, micCtx.sampleRate);
+                        pcmQueue.push(i16);
+                        pcmSamples += i16.length;
+                        // Flush every ~250ms (4000 samples @ 16kHz) for real-time low-latency speech
+                        if (pcmSamples >= 4000) {
+                          const merged = new Int16Array(pcmSamples);
+                          let off = 0;
+                          for (const c of pcmQueue) { merged.set(c, off); off += c.length; }
+                          pcmQueue = [];
+                          pcmSamples = 0;
+                          fetch('/api/pcm', { method: 'POST', body: merged.buffer }).catch(() => {});
+                        }
                       };
-                      mediaRec.start();
-                      isTalking = true;
-                      btn.textContent = '⏹ Остановить и отправить голос';
+                      src.connect(micNode);
+                      micNode.connect(micCtx.destination);
+                      liveMicOn = true;
+                      btn.textContent = '🔴 ГОВОРЮ В АВТОДОМ (нажмите чтобы выкл)';
                       btn.className = 'orange';
-                      st.textContent = '🔴 Идёт запись вашего голоса... Нажмите ещё раз для отправки';
+                      st.textContent = '🟢 Живая трансляция вашего голоса идёт прямо сейчас!';
                     } catch (err) {
-                      st.textContent = '🎤 Браузер требует HTTPS — открываю диктофон...';
-                      document.getElementById('voiceFileFallback').click();
+                      const httpsUrl = 'https://' + location.hostname + ':8443/';
+                      st.innerHTML = '⚠️ Нет доступа к микрофону. Откройте по HTTPS: <a style="color:#58a6ff" href="' + httpsUrl + '">' + httpsUrl + '</a>';
                     }
                   } else {
-                    isTalking = false;
-                    btn.textContent = '🎙 Говорить в автодом';
+                    liveMicOn = false;
+                    try { if (micNode) micNode.disconnect(); } catch (e) {}
+                    try { if (micCtx) micCtx.close(); } catch (e) {}
+                    try { if (micStream) micStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+                    micNode = null; micCtx = null; micStream = null;
+                    btn.textContent = '🎙 ТРАНСЛЯЦИЯ ГОЛОСА: ВЫКЛ';
                     btn.className = 'red';
-                    if (mediaRec && mediaRec.state !== 'inactive') mediaRec.stop();
+                    st.textContent = 'Микрофон выключен';
                   }
-                }
-                async function uploadFallbackVoice(input) {
-                  const f = input.files && input.files[0];
-                  if (!f) return;
-                  const st = document.getElementById('talkStatus');
-                  st.textContent = '📤 Отправляю запись в автодом...';
-                  const ext = (f.name.split('.').pop() || 'm4a').toLowerCase();
-                  await fetch('/api/talk?ext=' + ext, { method: 'POST', body: f });
-                  st.textContent = '📢 Ваш голос проигран в автодоме на 100% громкости!';
-                  input.value = '';
                 }
                 function switchCam(f) {
                   info.textContent = '🔄 Переключаю камеру...';

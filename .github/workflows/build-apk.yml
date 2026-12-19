@@ -37,6 +37,12 @@ jobs:
             git push
           fi
 
+      - name: Generate self-signed HTTPS keystore for Live Voice (getUserMedia)
+        run: |
+          if [ ! -f app/src/main/res/raw/live_tls.p12 ]; then
+            keytool -genkeypair -v -storetype PKCS12 -keystore app/src/main/res/raw/live_tls.p12 -storepass camperguard -alias live -keypass camperguard -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=CamperGuard,O=CamperGuard,C=NL"
+          fi
+
       - name: Trim Dutch Police Siren from 0:10
         run: |
           if [ -f app/src/main/res/raw/dutch_police_siren.m4a ]; then

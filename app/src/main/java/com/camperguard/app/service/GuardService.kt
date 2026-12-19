@@ -347,12 +347,13 @@ class GuardService : LifecycleService() {
             },
             onSay = { text -> soundEngine.speakCustomPhrase(text) },
             onSwitchCamera = { useFront -> cameraController.switchCamera(useFront) },
-            onPlayVoiceFile = { file -> soundEngine.playVoiceFile(file) }
+            onPlayVoiceFile = { file -> soundEngine.playVoiceFile(file) },
+            onLivePcmChunk = { pcm -> soundEngine.playLivePcmChunk(pcm) }
         )
         server.start()
         liveServer = server
         val ip = server.getLocalIpAddress()
-        val url = if (ip != null) "http://$ip:${config.liveStreamPort}" else ""
+        val url = if (ip != null) "https://$ip:${server.httpsPort}" else ""
         _uiState.value = _uiState.value.copy(liveUrl = url)
     }
 
@@ -440,10 +441,10 @@ class GuardService : LifecycleService() {
 
                 "/live" -> {
                     val liveIp = liveServer?.getLocalIpAddress()
-                    val url = if (liveIp != null) "http://$liveIp:${config.liveStreamPort}" else ""
+                    val url = if (liveIp != null) "https://$liveIp:${liveServer?.httpsPort ?: 8443}" else ""
                     if (url.isNotBlank()) {
                         _uiState.value = _uiState.value.copy(liveUrl = url)
-                        telegram.sendMessage("📺 Прямая трансляция (открывайте в Chrome/Safari, когда оба телефона в одном Wi-Fi или Tailscale):\n$url\n\nЧерез мобильный 4G/5G используйте /watch или /video.")
+                        telegram.sendMessage("📺 Прямая трансляция видео + ЖИВОГО ГОЛОСА (нажмите «Дополнительно → Перейти» для самоподписанного HTTPS):\n$url\n(или без HTTPS: http://$liveIp:${config.liveStreamPort})\n\nЧерез мобильный 4G/5G используйте /watch или /video.")
                     } else {
                         telegram.sendMessage("📶 Телефон сейчас на мобильном 4G/5G (без Wi-Fi).\nПрямая локальная ссылка доступна только по Wi-Fi или Tailscale.\nДля просмотра через 4G/5G напишите /watch или /video!")
                     }

@@ -46,6 +46,8 @@ class DeterrentSoundEngine(
     private var alarmPlayer: MediaPlayer? = null
     private var alarmJob: Job? = null
     private var sfxTrack: AudioTrack? = null
+    private var liveVoiceTrack: AudioTrack? = null
+    private var liveVoiceCleanupJob: Job? = null
 
     private val clackPcm by lazy { RealisticSoundSynth.generateMetallicClackPcm() }
     private val dogPcm by lazy { RealisticSoundSynth.generateDogBarkPcm() }
@@ -171,6 +173,61 @@ class DeterrentSoundEngine(
     }
 
     /**
+     * Plays live real-time 16 kHz mono 16-bit PCM voice chunks streamed from the owner's browser mic.
+     */
+    @Synchronized
+    fun playLivePcmChunk(pcmBytes: ByteArray) {
+        if (pcmBytes.isEmpty()) return
+        try {
+            forceMaxVolume()
+            var track = liveVoiceTrack
+            if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
+                val minBuf = AudioTrack.getMinBufferSize(
+                    16000,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(8192)
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(16000)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                track.play()
+                liveVoiceTrack = track
+            }
+            track.write(pcmBytes, 0, pcmBytes.size)
+            liveVoiceCleanupJob?.cancel()
+            liveVoiceCleanupJob = scope.launch(Dispatchers.IO) {
+                delay(4000L)
+                stopLiveVoiceTrack()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @Synchronized
+    private fun stopLiveVoiceTrack() {
+        try {
+            liveVoiceTrack?.stop()
+            liveVoiceTrack?.release()
+        } catch (_: Exception) {
+        }
+        liveVoiceTrack = null
+    }
+
+    /**
      * Plays a downloaded Telegram voice message (.ogg) at 100% volume through the campervan speaker.
      */
     fun playVoiceFile(file: java.io.File, onDone: () -> Unit = {}) {
@@ -243,6 +300,7 @@ class DeterrentSoundEngine(
     fun release() {
         stopSnoring()
         stopAlarm()
+        stopLiveVoiceTrack()
         tts?.shutdown()
         tts = null
     }

@@ -301,7 +301,11 @@ class GuardCameraController(
             return
         }
         isTorchOn = on
-        ignoreMotionUntilMs = System.currentTimeMillis() + 1800L
+        // Reset background baseline & skip 30 frames so flash brightness jump NEVER triggers false alarm!
+        bgGrid = null
+        consecutiveMotionFrames = 0
+        framesToSkipAfterBind = 30
+        ignoreMotionUntilMs = System.currentTimeMillis() + 2500L
         try {
             camera?.cameraControl?.enableTorch(on)
         } catch (e: Exception) {
@@ -312,7 +316,10 @@ class GuardCameraController(
     fun triggerFlashAlert(strobe: Boolean, durationMs: Long = 2000L, keepOnAfter: Boolean = true) {
         stopStrobe()
         if (isFrontCamera) return
-        ignoreMotionUntilMs = System.currentTimeMillis() + durationMs + 2000L
+        bgGrid = null
+        consecutiveMotionFrames = 0
+        framesToSkipAfterBind = 30
+        ignoreMotionUntilMs = System.currentTimeMillis() + durationMs + 2500L
         if (!strobe) {
             setTorch(true)
             return
