@@ -108,6 +108,11 @@ class GuardConfig(context: Context) {
         get() = prefs.getBoolean("eco_mode_enabled", true)
         set(value) = prefs.edit().putBoolean("eco_mode_enabled", value).apply()
 
+    // Optional PIN code to protect Disarm & exiting Stealth Blackout screen from intruders
+    var lockPinCode: String
+        get() = prefs.getString("lock_pin_code", "") ?: ""
+        set(value) = prefs.edit().putString("lock_pin_code", value.trim()).apply()
+
     // Anti-sleep / watchdog persistence (auto-resume after reboot or OS kill)
     var wasArmedPersisted: Boolean
         get() = prefs.getBoolean("was_armed_persisted", false)

@@ -479,6 +479,25 @@
                         android:textColor="@color/text_primary"
                         android:textColorHint="@color/text_secondary" />
 
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="🔒 PIN-код блокировки (для снятия охраны и Чёрного экрана)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <EditText
+                        android:id="@+id/etLockPin"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="PIN-код (например 1234; пусто = без PIN)"
+                        android:inputType="numberPassword"
+                        android:maxLength="8"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_secondary" />
+
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnSaveSettings"
                         android:layout_width="match_parent"

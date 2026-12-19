@@ -7,12 +7,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.view.View
 import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.EditText
 import android.widget.SeekBar
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -93,6 +96,21 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
         observeServiceState()
         requestRequiredPermissions()
+
+        // Block hardware/gesture Back button while Stealth Blackout screen is active
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (binding.stealthOverlay.visibility == View.VISIBLE) {
+                    requirePinIfSet("Выход из Чёрного экрана") {
+                        enterStealthMode(false)
+                    }
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
     }
 
     override fun onResume() {
@@ -183,6 +201,7 @@ class MainActivity : AppCompatActivity() {
         binding.etChatId.setText(config.telegramChatId)
         binding.swAutoAnswer.isChecked = config.autoAnswerEnabled
         binding.etOwnerPhone.setText(config.ownerPhoneNumber)
+        binding.etLockPin.setText(config.lockPinCode)
     }
 
     private fun setupListeners() {
@@ -192,7 +211,9 @@ class MainActivity : AppCompatActivity() {
             if (currentMode == GuardMode.DISARMED) {
                 sendServiceAction(GuardService.ACTION_ARM)
             } else {
-                sendServiceAction(GuardService.ACTION_DISARM)
+                requirePinIfSet("Снять с охраны") {
+                    sendServiceAction(GuardService.ACTION_DISARM)
+                }
             }
         }
 
@@ -249,7 +270,9 @@ class MainActivity : AppCompatActivity() {
             lastStealthTapMs = now
             if (stealthTapCount >= 3) {
                 stealthTapCount = 0
-                enterStealthMode(false)
+                requirePinIfSet("Выход из Чёрного экрана") {
+                    enterStealthMode(false)
+                }
             }
         }
 
@@ -333,6 +356,7 @@ class MainActivity : AppCompatActivity() {
         config.telegramChatId = binding.etChatId.text.toString()
         config.autoAnswerEnabled = binding.swAutoAnswer.isChecked
         config.ownerPhoneNumber = binding.etOwnerPhone.text.toString()
+        config.lockPinCode = binding.etLockPin.text.toString()
 
         if (showToast) {
             Toast.makeText(this, "Настройки сохранены!", Toast.LENGTH_SHORT).show()
@@ -385,6 +409,37 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun requirePinIfSet(title: String, onUnlocked: () -> Unit) {
+        val savedPin = config.lockPinCode
+        if (savedPin.isBlank()) {
+            onUnlocked()
+            return
+        }
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            hint = "Введите PIN-код"
+            setPadding(48, 32, 48, 32)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🔒 $title")
+            .setView(input)
+            .setPositiveButton("OK") { _, _ ->
+                if (input.text.toString().trim() == savedPin) {
+                    onUnlocked()
+                } else {
+                    Toast.makeText(this, "❌ Неверный PIN-код!", Toast.LENGTH_SHORT).show()
+                    lifecycleScope.launch {
+                        if (config.isTelegramConfigured) {
+                            TelegramBotClient({ config.telegramBotToken }, { config.telegramChatId })
+                                .sendMessage("⚠️ ВНИМАНИЕ! Кто-то ввёл неверный PIN-код на телефоне в автодоме!")
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun enterStealthMode(enable: Boolean) {
