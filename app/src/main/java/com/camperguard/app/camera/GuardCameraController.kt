@@ -79,10 +79,17 @@ class GuardCameraController(
 
     private val gridW = 32
     private val gridH = 24
+    @Volatile
     private var bgGrid: FloatArray? = null
+    @Volatile
     private var consecutiveMotionFrames: Int = 0
+    @Volatile
     private var framesToSkipAfterBind: Int = 30
+    @Volatile
     private var ignoreMotionUntilMs: Long = 0L
+    @Volatile
+    private var motionPausedForFlash: Boolean = false
+    private var flashPauseJob: Job? = null
     private var lastJpegCaptureMs: Long = 0L
 
     fun startCamera(useFront: Boolean = false, onReady: () -> Unit = {}) {
@@ -202,7 +209,7 @@ class GuardCameraController(
                 }
             }
 
-            if (!motionEnabled || now < ignoreMotionUntilMs) return
+            if (!motionEnabled || motionPausedForFlash || now < ignoreMotionUntilMs) return
             if (framesToSkipAfterBind > 0) {
                 framesToSkipAfterBind--
                 return
@@ -300,26 +307,38 @@ class GuardCameraController(
             isTorchOn = false
             return
         }
+        // IMMEDIATELY disable motion detection BEFORE toggling flash so flash NEVER triggers alarm!
+        pauseMotionForFlash(4500L)
         isTorchOn = on
-        // Reset background baseline & skip 30 frames so flash brightness jump NEVER triggers false alarm!
+        mainHandler.post {
+            try {
+                camera?.cameraControl?.enableTorch(on)
+            } catch (e: Exception) {
+                Log.w("GuardCamera", "Torch toggle failed", e)
+            }
+        }
+    }
+
+    private fun pauseMotionForFlash(pauseMs: Long) {
+        motionPausedForFlash = true
         bgGrid = null
         consecutiveMotionFrames = 0
-        framesToSkipAfterBind = 30
-        ignoreMotionUntilMs = System.currentTimeMillis() + 2500L
-        try {
-            camera?.cameraControl?.enableTorch(on)
-        } catch (e: Exception) {
-            Log.w("GuardCamera", "Torch toggle failed", e)
+        framesToSkipAfterBind = 35
+        ignoreMotionUntilMs = System.currentTimeMillis() + pauseMs
+        flashPauseJob?.cancel()
+        flashPauseJob = scope.launch {
+            delay(pauseMs)
+            bgGrid = null
+            consecutiveMotionFrames = 0
+            framesToSkipAfterBind = 20
+            motionPausedForFlash = false
         }
     }
 
     fun triggerFlashAlert(strobe: Boolean, durationMs: Long = 2000L, keepOnAfter: Boolean = true) {
         stopStrobe()
         if (isFrontCamera) return
-        bgGrid = null
-        consecutiveMotionFrames = 0
-        framesToSkipAfterBind = 30
-        ignoreMotionUntilMs = System.currentTimeMillis() + durationMs + 2500L
+        pauseMotionForFlash(durationMs + 4000L)
         if (!strobe) {
             setTorch(true)
             return

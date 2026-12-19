@@ -46,6 +46,7 @@ class LiveMjpegServer(
     private val onStreamClientsChanged: (activeClients: Int) -> Unit,
     private val onFlashToggle: (Boolean) -> Unit,
     private val onYell: () -> Unit,
+    private val onStopAlarm: () -> Unit,
     private val onSnoreToggle: (Boolean) -> Unit,
     private val onSay: (String) -> Unit,
     private val onSwitchCamera: (useFront: Boolean) -> Unit,
@@ -221,6 +222,10 @@ class LiveMjpegServer(
                     }
                     path.startsWith("/api/yell") -> {
                         onYell()
+                        sendText(out, "OK")
+                    }
+                    path.startsWith("/api/stop_alarm") -> {
+                        onStopAlarm()
                         sendText(out, "OK")
                     }
                     path.startsWith("/api/snore") -> {
@@ -468,9 +473,12 @@ class LiveMjpegServer(
                 <button class="orange" onclick="switchCam(1)">🤳 Передняя камера</button>
               </div>
               <div class="row">
-                <button class="red" onclick="fetch('/api/yell')">🚨 СИРЕНА NL + КРИК</button>
+                <button class="red" onclick="fetch('/api/yell')">🚨 СИРЕНА NL</button>
+                <button class="green" onclick="fetch('/api/stop_alarm')">🔇 СТОП ТРЕВОГА</button>
+              </div>
+              <div class="row">
                 <button class="blue" onclick="fetch('/api/flash?on=1')">🔦 Вспышка ВКЛ</button>
-                <button class="gray" onclick="fetch('/api/flash?on=0')">🔦 ВЫКЛ</button>
+                <button class="gray" onclick="fetch('/api/flash?on=0')">🔦 Вспышка ВЫКЛ</button>
               </div>
               <div class="row">
                 <button class="green" onclick="fetch('/api/snore?on=1')">😴 Храп ВКЛ</button>

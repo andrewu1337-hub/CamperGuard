@@ -234,6 +234,18 @@ class GuardService : LifecycleService() {
         updateNotification("Охрана выключена")
     }
 
+    private fun stopAlarmOnly() {
+        soundEngine.stopAlarm()
+        cameraController.stopStrobe()
+        cameraController.setTorch(false)
+        val newMode = if (config.wasArmedPersisted) GuardMode.ARMED else GuardMode.DISARMED
+        _uiState.value = _uiState.value.copy(
+            mode = newMode,
+            lastEvent = "[${nowTime()}] 🔇 Тревога/сирена остановлена удалённо"
+        )
+        updateNotification(if (newMode == GuardMode.ARMED) "🛡 Автодом под охраной" else "Охрана выключена")
+    }
+
     private fun toggleSnoreTest() {
         if (soundEngine.isSnoringActive) {
             soundEngine.stopSnoring()
@@ -340,6 +352,7 @@ class GuardService : LifecycleService() {
             },
             onFlashToggle = { on -> cameraController.setTorch(on) },
             onYell = { onIntrusionDetected("Команда с Live-панели", fromCamera = true) },
+            onStopAlarm = { stopAlarmOnly() },
             onSnoreToggle = { on ->
                 if (on) soundEngine.startSnoring(config.snoringVolumePercent)
                 else soundEngine.stopSnoring()
@@ -373,7 +386,8 @@ class GuardService : LifecycleService() {
                             "/live — ссылка на прямую видеотрансляцию\n" +
                             "/say <текст> — крикнуть фразу через динамик\n" +
                             "🎤 Голосовое сообщение боту — сразу проиграет ваш живой голос на 100% громкости!\n" +
-                            "/yell — включить сирену, крик и вспышку\n" +
+                            "/yell — включить сирену и вспышку\n" +
+                            "/stop — 🔇 остановить тревогу/сирену (охрана остаётся)\n" +
                             "/snore on | off — включить/выключить храп\n" +
                             "/flash on | off — включить/выключить вспышку\n" +
                             "/arm | /disarm — поставить/снять охрану\n" +
@@ -461,6 +475,11 @@ class GuardService : LifecycleService() {
 
                 "/yell" -> {
                     onIntrusionDetected("Удалённая тревога из Telegram", fromCamera = true)
+                }
+
+                "/stop" -> {
+                    stopAlarmOnly()
+                    telegram.sendMessage("🔇 Тревога и сирена отключены!")
                 }
 
                 "/snore" -> {
