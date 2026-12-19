@@ -103,6 +103,6 @@ class GuardConfig(context: Context) {
         get() = prefs.getBoolean("was_armed_persisted", false)
         set(value) = prefs.edit().putBoolean("was_armed_persisted", value).apply()
 
-    var isTelegramConfigured: Boolean
+    val isTelegramConfigured: Boolean
         get() = telegramBotToken.isNotBlank() && telegramChatId.isNotBlank()
 }
