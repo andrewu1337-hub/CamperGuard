@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
 
     private var stealthTapCount = 0
     private var lastStealthTapMs = 0L
+    private var isPinUnlockedThisSession = false
 
     private val cameraModeKeys = listOf("PATROL", "BACK", "FRONT")
     private val cameraModeLabels = listOf(
@@ -116,6 +117,20 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateBatteryOptIndicator()
+        // Re-lock screen automatically after Power-button screen OFF/ON if armed & PIN is set!
+        val mode = GuardService.uiState.value.mode
+        if (config.lockPinCode.isNotBlank() &&
+            (mode == GuardMode.ARMED || mode == GuardMode.ALARM) &&
+            !isPinUnlockedThisSession
+        ) {
+            enterStealthMode(true)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Whenever screen turns OFF or app loses focus, require PIN again on next wake
+        isPinUnlockedThisSession = false
     }
 
     private fun updateBatteryOptIndicator() {
@@ -427,6 +442,7 @@ class MainActivity : AppCompatActivity() {
             .setView(input)
             .setPositiveButton("OK") { _, _ ->
                 if (input.text.toString().trim() == savedPin) {
+                    isPinUnlockedThisSession = true
                     onUnlocked()
                 } else {
                     Toast.makeText(this, "❌ Неверный PIN-код!", Toast.LENGTH_SHORT).show()
