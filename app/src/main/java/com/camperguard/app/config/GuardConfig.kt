@@ -33,11 +33,11 @@ class GuardConfig(context: Context) {
         set(value) = prefs.edit().putBoolean("motion_enabled", value).apply()
 
     var vibrationDetectionEnabled: Boolean
-        get() = prefs.getBoolean("vibration_enabled", true)
+        get() = prefs.getBoolean("vibration_enabled", false)
         set(value) = prefs.edit().putBoolean("vibration_enabled", value).apply()
 
     var soundDetectionEnabled: Boolean
-        get() = prefs.getBoolean("sound_enabled", true)
+        get() = prefs.getBoolean("sound_enabled", false)
         set(value) = prefs.edit().putBoolean("sound_enabled", value).apply()
 
     // Sensitivity 1..100 (default high for low-light RV)

@@ -129,9 +129,16 @@ class DeterrentSoundEngine(
     }
 
     /**
-     * Triggers the full loud deterrent sequence!
+     * Triggers the deterrent sequence.
+     * - [allowDelayedSiren]: TRUE only when triggered by CAMERA motion (not vibration/sound sensors!).
+     * - [sirenDelaySec]: waits 20 seconds after camera motion before blasting the Dutch Police Siren.
      */
-    fun triggerAlarm(mode: String, customAudioUri: String = "") {
+    fun triggerAlarm(
+        mode: String,
+        customAudioUri: String = "",
+        allowDelayedSiren: Boolean = true,
+        sirenDelaySec: Int = 20
+    ) {
         stopSnoring()
         stopAlarm()
         isPlayingAudio = true
@@ -140,18 +147,21 @@ class DeterrentSoundEngine(
             try {
                 forceMaxVolume()
 
+                // Phase 1 (0..20s): immediate deterrent (voice / clack / dog / custom) WITHOUT siren yet
                 when (mode) {
                     "CUSTOM" -> {
                         if (customAudioUri.isNotBlank()) {
                             playCustomAudio(customAudioUri)
                             delay(6000)
                         } else {
-                            playDutchPoliceSiren(durationMs = 5500L)
+                            playPcmSync(clackPcm)
+                            speakAngryPhrase()
                         }
                     }
 
                     "DUTCH_SIREN_ONLY" -> {
-                        playDutchPoliceSiren(durationMs = 9000L)
+                        // Immediate warning voice while 20s countdown ticks before siren
+                        speakAngryPhrase()
                     }
 
                     "VOICE_ONLY" -> {
@@ -170,24 +180,30 @@ class DeterrentSoundEngine(
                         playPcmSync(dogPcm)
                     }
 
-                    "SIREN_AND_VOICE" -> {
-                        playDutchPoliceSiren(durationMs = 4500L)
-                        speakAngryPhrase()
-                        delay(4000)
-                        playDutchPoliceSiren(durationMs = 4500L)
-                    }
-
-                    else -> { // "COMBO" — Dutch police siren + metallic clack + angry voice
+                    else -> { // "COMBO" & "SIREN_AND_VOICE"
                         playPcmSync(clackPcm)
-                        delay(100)
+                        delay(120)
                         speakAngryPhrase()
-                        delay(3600)
-                        playDutchPoliceSiren(durationMs = 5000L)
-                        delay(200)
+                        delay(4200)
                         speakAngryPhrase()
-                        delay(3800)
-                        playDutchPoliceSiren(durationMs = 4500L)
                     }
+                }
+
+                // Phase 2: Dutch Police Siren triggers ONLY on camera motion, strictly after 20 seconds!
+                val wantsSiren = allowDelayedSiren && (
+                    mode == "COMBO" || mode == "DUTCH_SIREN_ONLY" || mode == "SIREN_AND_VOICE"
+                    )
+                if (wantsSiren) {
+                    val alreadyElapsedSec = when (mode) {
+                        "DUTCH_SIREN_ONLY" -> 0
+                        else -> 5
+                    }
+                    val remainingMs = ((sirenDelaySec - alreadyElapsedSec).coerceAtLeast(0)) * 1000L
+                    if (remainingMs > 0) {
+                        delay(remainingMs)
+                    }
+                    forceMaxVolume()
+                    playDutchPoliceSiren(durationMs = 20_000L)
                 }
             } finally {
                 isPlayingAudio = false

@@ -26,6 +26,13 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Trim Dutch Police Siren from 0:10
+        run: |
+          if [ -f app/src/main/res/raw/dutch_police_siren.m4a ]; then
+            ffmpeg -y -ss 10 -i app/src/main/res/raw/dutch_police_siren.m4a -acodec libmp3lame -b:a 128k app/src/main/res/raw/dutch_police_siren.mp3
+            rm -f app/src/main/res/raw/dutch_police_siren.m4a
+          fi
+
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 

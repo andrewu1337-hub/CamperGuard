@@ -95,7 +95,7 @@ class GuardService : LifecycleService() {
             scope = lifecycleScope,
             onMotionDetected = { score ->
                 if (_uiState.value.mode == GuardMode.ARMED) {
-                    onIntrusionDetected("Движение в кадре (${score.toInt()}%)")
+                    onIntrusionDetected("Движение в кадре (${score.toInt()}%)", fromCamera = true)
                 }
             }
         )
@@ -108,12 +108,15 @@ class GuardService : LifecycleService() {
             },
             onVibrationTriggered = { mag ->
                 if (_uiState.value.mode == GuardMode.ARMED) {
-                    onIntrusionDetected("Вибрация/качка автодома (${String.format(Locale.US, "%.2f", mag)} м/с²)")
+                    onIntrusionDetected(
+                        "Вибрация/качка автодома (${String.format(Locale.US, "%.2f", mag)} м/с²)",
+                        fromCamera = false
+                    )
                 }
             },
             onSoundTriggered = { rms ->
                 if (_uiState.value.mode == GuardMode.ARMED) {
-                    onIntrusionDetected("Резкий звук/дверь (уровень $rms)")
+                    onIntrusionDetected("Резкий звук/дверь (уровень $rms)", fromCamera = false)
                 }
             }
         )
@@ -135,7 +138,7 @@ class GuardService : LifecycleService() {
             ACTION_ARM -> beginArming(withDelay = true)
             ACTION_ARM_IMMEDIATE -> beginArming(withDelay = false)
             ACTION_DISARM -> disarmSystem()
-            ACTION_TEST_ALARM -> onIntrusionDetected("Ручной тест тревоги")
+            ACTION_TEST_ALARM -> onIntrusionDetected("Ручной тест тревоги", fromCamera = true)
             ACTION_TOGGLE_SNORE_TEST -> toggleSnoreTest()
         }
         return START_STICKY
@@ -235,17 +238,18 @@ class GuardService : LifecycleService() {
         }
     }
 
-    private fun onIntrusionDetected(reason: String) {
+    private fun onIntrusionDetected(reason: String, fromCamera: Boolean) {
         val now = System.currentTimeMillis()
-        if (now - lastAlarmTriggerMs < 14_000L && !reason.startsWith("Ручной")) return
+        if (now - lastAlarmTriggerMs < 25_000L && !reason.startsWith("Ручной")) return
         lastAlarmTriggerMs = now
 
         val wasArmed = _uiState.value.mode == GuardMode.ARMED
         val ts = nowTime()
+        val sirenNote = if (fromCamera) " (сирена NL через 20 сек!)" else " (датчик — без сирены)"
         _uiState.value = _uiState.value.copy(
             mode = GuardMode.ALARM,
             snoringActive = false,
-            lastEvent = "[$ts] ТРЕВОГА: $reason"
+            lastEvent = "[$ts] ТРЕВОГА: $reason$sirenNote"
         )
         updateNotification("🚨 ТРЕВОГА: $reason")
 
@@ -258,14 +262,21 @@ class GuardService : LifecycleService() {
             )
         }
 
-        // 2. Instant loud deterrent audio (stops snoring -> metallic clack + angry Russian voice + dog + siren)
-        soundEngine.triggerAlarm(config.alarmSoundMode, config.customAudioUri)
+        // 2. Deterrent audio: Dutch Police Siren triggers ONLY on camera motion, strictly 20s later!
+        soundEngine.triggerAlarm(
+            mode = config.alarmSoundMode,
+            customAudioUri = config.customAudioUri,
+            allowDelayedSiren = fromCamera,
+            sirenDelaySec = 20
+        )
 
-        // 3. Instant photo + MP4 video recording -> Telegram
+        // 3. Instant photo + Dual-camera MP4 videos -> Telegram
         lifecycleScope.launch(Dispatchers.IO) {
-            delay(500L) // Brief pause so flash lights up the intruder before snapshot
+            delay(500L)
             val photo = cameraController.captureFreshPhoto(useFlash = false)
-            val caption = "🚨 ТРЕВОГА В АВТОДОМЕ!\nПричина: $reason\nВремя: $ts\nБатарея: ${getBatteryPercent()}%"
+            val caption = "🚨 ТРЕВОГА В АВТОДОМЕ!\nПричина: $reason\n" +
+                (if (fromCamera) "⏱ Сирена полиции NL включится через 20 сек (/disarm для отмены)\n" else "") +
+                "Время: $ts\nБатарея: ${getBatteryPercent()}%"
             if (photo != null) {
                 telegram.sendPhoto(photo, caption)
             } else {
@@ -316,7 +327,7 @@ class GuardService : LifecycleService() {
                 cameraController.needJpegFrames = active > 0
             },
             onFlashToggle = { on -> cameraController.setTorch(on) },
-            onYell = { onIntrusionDetected("Команда с Live-панели") },
+            onYell = { onIntrusionDetected("Команда с Live-панели", fromCamera = true) },
             onSnoreToggle = { on ->
                 if (on) soundEngine.startSnoring(config.snoringVolumePercent)
                 else soundEngine.stopSnoring()
@@ -424,7 +435,7 @@ class GuardService : LifecycleService() {
                 }
 
                 "/yell" -> {
-                    onIntrusionDetected("Удалённая тревога из Telegram")
+                    onIntrusionDetected("Удалённая тревога из Telegram", fromCamera = true)
                 }
 
                 "/snore" -> {
