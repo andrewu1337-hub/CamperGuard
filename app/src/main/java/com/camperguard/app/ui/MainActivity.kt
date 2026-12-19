@@ -36,6 +36,13 @@ class MainActivity : AppCompatActivity() {
     private var stealthTapCount = 0
     private var lastStealthTapMs = 0L
 
+    private val cameraModeKeys = listOf("PATROL", "BACK", "FRONT")
+    private val cameraModeLabels = listOf(
+        "🔄 Патруль: обе камеры по очереди (360°)",
+        "📷 Только задняя камера",
+        "🤳 Только передняя камера"
+    )
+
     private val alarmModeKeys = listOf(
         "DUTCH_SIREN_ONLY",
         "DOG_AND_VOICE",
@@ -159,6 +166,9 @@ class MainActivity : AppCompatActivity() {
         binding.spAlarmMode.setSelection(modeIdx)
 
         binding.swMotion.isChecked = config.motionDetectionEnabled
+        val camAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, cameraModeLabels)
+        binding.spCameraMode.adapter = camAdapter
+        binding.spCameraMode.setSelection(cameraModeKeys.indexOf(config.cameraGuardMode).coerceAtLeast(0))
         binding.sbMotionSens.progress = config.motionSensitivity
         binding.tvMotionSens.text = "Чувствительность камеры: ${config.motionSensitivity}%"
 
@@ -270,6 +280,13 @@ class MainActivity : AppCompatActivity() {
         binding.spAlarmMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                 config.alarmSoundMode = alarmModeKeys[pos]
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+
+        binding.spCameraMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                config.cameraGuardMode = cameraModeKeys[pos]
             }
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }

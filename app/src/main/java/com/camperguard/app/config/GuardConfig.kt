@@ -98,6 +98,11 @@ class GuardConfig(context: Context) {
         get() = prefs.getBoolean("live_enabled", true)
         set(value) = prefs.edit().putBoolean("live_enabled", value).apply()
 
+    // Camera guard mode: "PATROL" (both alternating), "BACK", "FRONT"
+    var cameraGuardMode: String
+        get() = prefs.getString("camera_guard_mode", "PATROL") ?: "PATROL"
+        set(value) = prefs.edit().putString("camera_guard_mode", value).apply()
+
     // Anti-sleep / watchdog persistence (auto-resume after reboot or OS kill)
     var wasArmedPersisted: Boolean
         get() = prefs.getBoolean("was_armed_persisted", false)

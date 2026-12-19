@@ -41,7 +41,7 @@ class GuardCameraController(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
     private val scope: CoroutineScope,
-    private val onMotionDetected: (score: Float) -> Unit
+    private val onMotionDetected: (score: Float, cameraLabel: String) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
@@ -50,6 +50,7 @@ class GuardCameraController(
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
     private var strobeJob: Job? = null
+    private var patrolJob: Job? = null
 
     @Volatile
     var isFrontCamera: Boolean = false
@@ -78,7 +79,8 @@ class GuardCameraController(
 
     private val gridW = 32
     private val gridH = 24
-    private var bgGrid: FloatArray? = null
+    private var bgGridBack: FloatArray? = null
+    private var bgGridFront: FloatArray? = null
     private var ignoreMotionUntilMs: Long = 0L
     private var lastJpegCaptureMs: Long = 0L
 
@@ -96,13 +98,36 @@ class GuardCameraController(
         }, ContextCompat.getMainExecutor(context))
     }
 
-    fun switchCamera(useFront: Boolean, onReady: () -> Unit = {}) {
+    /**
+     * Starts Dual-Camera Patrol: alternates between Back and Front cameras every ~3 seconds
+     * while armed so motion on EITHER side of the campervan is caught without false triggers.
+     */
+    fun startPatrol(isArmedProvider: () -> Boolean) {
+        stopPatrol()
+        bgGridBack = null
+        bgGridFront = null
+        patrolJob = scope.launch {
+            while (isActive) {
+                delay(3200L)
+                if (!isArmedProvider() || isRecording || needJpegFrames || isTorchOn) continue
+                val nextFront = !isFrontCamera
+                switchCamera(useFront = nextFront, settleMs = 950L)
+            }
+        }
+    }
+
+    fun stopPatrol() {
+        patrolJob?.cancel()
+        patrolJob = null
+    }
+
+    fun switchCamera(useFront: Boolean, settleMs: Long = 1600L, onReady: () -> Unit = {}) {
         if (isRecording) return
         mainHandler.post {
             val provider = cameraProvider
             if (provider != null) {
                 try {
-                    bindUseCases(provider, useFront)
+                    bindUseCases(provider, useFront, settleMs)
                     onReady()
                 } catch (e: Exception) {
                     Log.e("GuardCamera", "Failed to switch camera", e)
@@ -114,10 +139,9 @@ class GuardCameraController(
         }
     }
 
-    private fun bindUseCases(provider: ProcessCameraProvider, useFront: Boolean) {
+    private fun bindUseCases(provider: ProcessCameraProvider, useFront: Boolean, settleMs: Long = 2000L) {
         provider.unbindAll()
         isFrontCamera = useFront
-        bgGrid = null
         latestJpegFrame = null
 
         val selector = if (useFront) {
@@ -157,7 +181,7 @@ class GuardCameraController(
         } catch (_: Exception) {
         }
 
-        ignoreMotionUntilMs = System.currentTimeMillis() + 2000L
+        ignoreMotionUntilMs = System.currentTimeMillis() + settleMs
     }
 
     private fun analyzeFrame(image: ImageProxy) {
@@ -177,9 +201,9 @@ class GuardCameraController(
             if (!motionEnabled || now < ignoreMotionUntilMs) return
 
             val currentGrid = computeLuminanceGrid(image)
-            val prev = bgGrid
+            val prev = if (isFrontCamera) bgGridFront else bgGridBack
             if (prev == null) {
-                bgGrid = currentGrid
+                if (isFrontCamera) bgGridFront = currentGrid else bgGridBack = currentGrid
                 return
             }
 
@@ -196,7 +220,8 @@ class GuardCameraController(
             val changedRatio = changedCells.toFloat() / currentGrid.size
             if (changedRatio >= requiredChangedRatio) {
                 ignoreMotionUntilMs = now + 2500L
-                onMotionDetected(changedRatio * 100f)
+                val camLabel = if (isFrontCamera) "Передняя камера" else "Задняя камера"
+                onMotionDetected(changedRatio * 100f, camLabel)
             }
         } catch (e: Exception) {
             Log.w("GuardCamera", "Frame analysis error", e)
@@ -425,6 +450,7 @@ class GuardCameraController(
     }
 
     fun release() {
+        stopPatrol()
         stopStrobe()
         try {
             activeRecording?.stop()

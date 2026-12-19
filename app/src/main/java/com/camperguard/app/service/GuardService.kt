@@ -93,9 +93,9 @@ class GuardService : LifecycleService() {
             context = this,
             lifecycleOwner = this,
             scope = lifecycleScope,
-            onMotionDetected = { score ->
+            onMotionDetected = { score, camLabel ->
                 if (_uiState.value.mode == GuardMode.ARMED) {
-                    onIntrusionDetected("Движение в кадре (${score.toInt()}%)", fromCamera = true)
+                    onIntrusionDetected("Движение ($camLabel, ${score.toInt()}%)", fromCamera = true)
                 }
             }
         )
@@ -172,6 +172,17 @@ class GuardService : LifecycleService() {
         config.wasArmedPersisted = true
         cameraController.motionEnabled = config.motionDetectionEnabled
         cameraController.motionSensitivity = config.motionSensitivity
+        when (config.cameraGuardMode) {
+            "PATROL" -> cameraController.startPatrol { _uiState.value.mode == GuardMode.ARMED }
+            "FRONT" -> {
+                cameraController.stopPatrol()
+                cameraController.switchCamera(useFront = true)
+            }
+            else -> {
+                cameraController.stopPatrol()
+                cameraController.switchCamera(useFront = false)
+            }
+        }
         sensors.vibrationEnabled = config.vibrationDetectionEnabled
         sensors.vibrationSensitivity = config.vibrationSensitivity
         sensors.soundEnabled = config.soundDetectionEnabled
@@ -210,6 +221,7 @@ class GuardService : LifecycleService() {
         sensors.stop()
         soundEngine.stopSnoring()
         soundEngine.stopAlarm()
+        cameraController.stopPatrol()
         cameraController.setTorch(false)
         cameraController.motionEnabled = false
 
