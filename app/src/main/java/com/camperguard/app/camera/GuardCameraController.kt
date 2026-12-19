@@ -79,8 +79,8 @@ class GuardCameraController(
 
     private val gridW = 32
     private val gridH = 24
-    private var bgGridBack: FloatArray? = null
-    private var bgGridFront: FloatArray? = null
+    private var bgGrid: FloatArray? = null
+    private var consecutiveMotionFrames: Int = 0
     private var ignoreMotionUntilMs: Long = 0L
     private var lastJpegCaptureMs: Long = 0L
 
@@ -99,19 +99,18 @@ class GuardCameraController(
     }
 
     /**
-     * Starts Dual-Camera Patrol: alternates between Back and Front cameras every ~3 seconds
-     * while armed so motion on EITHER side of the campervan is caught without false triggers.
+     * Starts Dual-Camera Patrol: alternates between Back and Front cameras every ~5.5 seconds.
+     * Gives each camera 1.8s to settle auto-exposure, resets baseline, and watches for 3.7s
+     * so switching cameras NEVER causes a false alarm.
      */
     fun startPatrol(isArmedProvider: () -> Boolean) {
         stopPatrol()
-        bgGridBack = null
-        bgGridFront = null
         patrolJob = scope.launch {
             while (isActive) {
-                delay(3200L)
+                delay(5500L)
                 if (!isArmedProvider() || isRecording || needJpegFrames || isTorchOn) continue
                 val nextFront = !isFrontCamera
-                switchCamera(useFront = nextFront, settleMs = 950L)
+                switchCamera(useFront = nextFront, settleMs = 1800L)
             }
         }
     }
@@ -142,6 +141,8 @@ class GuardCameraController(
     private fun bindUseCases(provider: ProcessCameraProvider, useFront: Boolean, settleMs: Long = 2000L) {
         provider.unbindAll()
         isFrontCamera = useFront
+        bgGrid = null
+        consecutiveMotionFrames = 0
         latestJpegFrame = null
 
         val selector = if (useFront) {
@@ -202,27 +203,44 @@ class GuardCameraController(
             if (!motionEnabled || now < ignoreMotionUntilMs) return
 
             val currentGrid = computeLuminanceGrid(image)
-            val prev = if (isFrontCamera) bgGridFront else bgGridBack
+            val prev = bgGrid
             if (prev == null) {
-                if (isFrontCamera) bgGridFront = currentGrid else bgGridBack = currentGrid
+                bgGrid = currentGrid
+                consecutiveMotionFrames = 0
                 return
             }
 
-            val pixelThreshold = (34f - (motionSensitivity * 0.24f)).coerceIn(8f, 34f)
-            val requiredChangedRatio = (0.14f - (motionSensitivity * 0.0011f)).coerceIn(0.025f, 0.14f)
+            // Subtract global mean brightness shift so Auto-Exposure (AE) changes NEVER trigger false alarms!
+            var currSum = 0f
+            var prevSum = 0f
+            for (i in currentGrid.indices) {
+                currSum += currentGrid[i]
+                prevSum += prev[i]
+            }
+            val globalShift = (currSum - prevSum) / currentGrid.size
+
+            val pixelThreshold = (36f - (motionSensitivity * 0.24f)).coerceIn(10f, 36f)
+            val requiredChangedRatio = (0.15f - (motionSensitivity * 0.0011f)).coerceIn(0.03f, 0.15f)
 
             var changedCells = 0
             for (i in currentGrid.indices) {
-                val diff = abs(currentGrid[i] - prev[i])
+                val diff = abs((currentGrid[i] - globalShift) - prev[i])
                 if (diff > pixelThreshold) changedCells++
-                prev[i] = prev[i] * 0.90f + currentGrid[i] * 0.10f
+                prev[i] = prev[i] * 0.88f + currentGrid[i] * 0.12f
             }
 
             val changedRatio = changedCells.toFloat() / currentGrid.size
             if (changedRatio >= requiredChangedRatio) {
-                ignoreMotionUntilMs = now + 2500L
-                val camLabel = if (isFrontCamera) "Передняя камера" else "Задняя камера"
-                onMotionDetected(changedRatio * 100f, camLabel)
+                consecutiveMotionFrames++
+                // Require 2 consecutive motion frames to eliminate single-frame sensor/AE glitches
+                if (consecutiveMotionFrames >= 2) {
+                    consecutiveMotionFrames = 0
+                    ignoreMotionUntilMs = now + 3000L
+                    val camLabel = if (isFrontCamera) "Передняя камера" else "Задняя камера"
+                    onMotionDetected(changedRatio * 100f, camLabel)
+                }
+            } else {
+                consecutiveMotionFrames = 0
             }
         } catch (e: Exception) {
             Log.w("GuardCamera", "Frame analysis error", e)

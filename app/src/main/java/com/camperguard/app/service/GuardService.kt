@@ -346,7 +346,8 @@ class GuardService : LifecycleService() {
                 _uiState.value = _uiState.value.copy(snoringActive = on)
             },
             onSay = { text -> soundEngine.speakCustomPhrase(text) },
-            onSwitchCamera = { useFront -> cameraController.switchCamera(useFront) }
+            onSwitchCamera = { useFront -> cameraController.switchCamera(useFront) },
+            onPlayVoiceFile = { file -> soundEngine.playVoiceFile(file) }
         )
         server.start()
         liveServer = server

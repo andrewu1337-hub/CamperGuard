@@ -14,8 +14,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -42,7 +43,8 @@ class LiveMjpegServer(
     private val onYell: () -> Unit,
     private val onSnoreToggle: (Boolean) -> Unit,
     private val onSay: (String) -> Unit,
-    private val onSwitchCamera: (useFront: Boolean) -> Unit
+    private val onSwitchCamera: (useFront: Boolean) -> Unit,
+    private val onPlayVoiceFile: (File) -> Unit
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -125,21 +127,41 @@ class LiveMjpegServer(
         socket.use { s ->
             try {
                 s.soTimeout = 15000
-                val reader = BufferedReader(InputStreamReader(s.getInputStream()))
-                val requestLine = reader.readLine() ?: return
-                // Drain remaining HTTP request headers so Chrome/Safari never receive TCP RST
-                while (true) {
-                    val line = reader.readLine() ?: break
-                    if (line.isEmpty()) break
-                }
+                val input = s.getInputStream()
+                val headerText = readHttpHeaders(input) ?: return
+                val headerLines = headerText.split("\r\n")
+                val requestLine = headerLines.firstOrNull() ?: return
+                val parts = requestLine.split(" ")
+                val method = parts.getOrNull(0) ?: "GET"
+                val path = parts.getOrNull(1) ?: "/"
+                val contentLength = headerLines
+                    .firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+                    ?.substringAfter(":")?.trim()?.toIntOrNull() ?: 0
 
-                val path = requestLine.split(" ").getOrNull(1) ?: "/"
                 val out = s.getOutputStream()
 
                 when {
                     path.startsWith("/stream") -> serveMjpegStream(out)
                     path.startsWith("/audio") -> serveLiveAudioStream(out)
                     path.startsWith("/snapshot.jpg") -> serveSnapshot(out)
+                    method.equals("POST", ignoreCase = true) && path.startsWith("/api/talk") -> {
+                        if (contentLength in 100..5_000_000) {
+                            val audioBytes = readExactBytes(input, contentLength)
+                            val ext = when {
+                                path.contains("ext=m4a") -> "m4a"
+                                path.contains("ext=ogg") -> "ogg"
+                                path.contains("ext=mp3") -> "mp3"
+                                path.contains("ext=wav") -> "wav"
+                                else -> "webm"
+                            }
+                            val voiceFile = File(context.cacheDir, "web_talk_${System.currentTimeMillis()}.$ext")
+                            voiceFile.writeBytes(audioBytes)
+                            onPlayVoiceFile(voiceFile)
+                            sendText(out, "OK")
+                        } else {
+                            sendText(out, "EMPTY")
+                        }
+                    }
                     path.startsWith("/api/flash") -> {
                         onFlashToggle(path.contains("on=1"))
                         sendText(out, "OK")
@@ -167,6 +189,35 @@ class LiveMjpegServer(
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun readHttpHeaders(input: InputStream): String? {
+        val buf = ByteArrayOutputStream()
+        var matched = 0
+        val marker = byteArrayOf(13, 10, 13, 10) // \r\n\r\n
+        while (buf.size() < 16384) {
+            val b = input.read()
+            if (b == -1) return if (buf.size() > 0) buf.toString("UTF-8") else null
+            buf.write(b)
+            if (b.toByte() == marker[matched]) {
+                matched++
+                if (matched == 4) break
+            } else {
+                matched = if (b.toByte() == marker[0]) 1 else 0
+            }
+        }
+        return buf.toString("UTF-8")
+    }
+
+    private fun readExactBytes(input: InputStream, length: Int): ByteArray {
+        val data = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val read = input.read(data, offset, length - offset)
+            if (read <= 0) break
+            offset += read
+        }
+        return if (offset == length) data else data.copyOf(offset)
     }
 
     private suspend fun serveSnapshot(out: OutputStream) {
@@ -354,7 +405,10 @@ class LiveMjpegServer(
               <div class="hint" id="fpsInfo">🟢 Прямой видеопоток (~15 FPS)</div>
               <div class="row">
                 <button class="green" id="btnAudio" onclick="toggleAudio()">🎧 Слушать звук из автодома</button>
+                <button class="red" id="btnTalk" onclick="toggleTalk()">🎙 Говорить в автодом</button>
               </div>
+              <input type="file" id="voiceFileFallback" accept="audio/*" capture="microphone" style="display:none" onchange="uploadFallbackVoice(this)" />
+              <div class="hint" id="talkStatus"></div>
               <audio id="liveAudio" style="width:100%;max-width:420px;margin:6px auto;display:none;" controls></audio>
               <div class="row">
                 <button class="orange" onclick="switchCam(0)">📷 Задняя камера</button>
@@ -418,6 +472,57 @@ class LiveMjpegServer(
                     b.textContent = '🎧 Слушать звук из автодома';
                     b.className = 'green';
                   }
+                }
+                let mediaRec = null;
+                let voiceChunks = [];
+                let isTalking = false;
+                async function toggleTalk() {
+                  const btn = document.getElementById('btnTalk');
+                  const st = document.getElementById('talkStatus');
+                  if (!isTalking) {
+                    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                      st.textContent = '🎤 Открываю системный диктофон (для HTTP)...';
+                      document.getElementById('voiceFileFallback').click();
+                      return;
+                    }
+                    try {
+                      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                      voiceChunks = [];
+                      mediaRec = new MediaRecorder(stream);
+                      mediaRec.ondataavailable = (e) => { if (e.data.size > 0) voiceChunks.push(e.data); };
+                      mediaRec.onstop = async () => {
+                        stream.getTracks().forEach(t => t.stop());
+                        const blob = new Blob(voiceChunks, { type: mediaRec.mimeType || 'audio/webm' });
+                        st.textContent = '📤 Отправляю ваш голос в автодом...';
+                        const ext = (blob.type.includes('mp4') || blob.type.includes('m4a')) ? 'm4a' : (blob.type.includes('ogg') ? 'ogg' : 'webm');
+                        await fetch('/api/talk?ext=' + ext, { method: 'POST', body: blob });
+                        st.textContent = '📢 Голос проигран в автодоме на 100% громкости!';
+                      };
+                      mediaRec.start();
+                      isTalking = true;
+                      btn.textContent = '⏹ Остановить и отправить голос';
+                      btn.className = 'orange';
+                      st.textContent = '🔴 Идёт запись вашего голоса... Нажмите ещё раз для отправки';
+                    } catch (err) {
+                      st.textContent = '🎤 Браузер требует HTTPS — открываю диктофон...';
+                      document.getElementById('voiceFileFallback').click();
+                    }
+                  } else {
+                    isTalking = false;
+                    btn.textContent = '🎙 Говорить в автодом';
+                    btn.className = 'red';
+                    if (mediaRec && mediaRec.state !== 'inactive') mediaRec.stop();
+                  }
+                }
+                async function uploadFallbackVoice(input) {
+                  const f = input.files && input.files[0];
+                  if (!f) return;
+                  const st = document.getElementById('talkStatus');
+                  st.textContent = '📤 Отправляю запись в автодом...';
+                  const ext = (f.name.split('.').pop() || 'm4a').toLowerCase();
+                  await fetch('/api/talk?ext=' + ext, { method: 'POST', body: f });
+                  st.textContent = '📢 Ваш голос проигран в автодоме на 100% громкости!';
+                  input.value = '';
                 }
                 function switchCam(f) {
                   info.textContent = '🔄 Переключаю камеру...';
