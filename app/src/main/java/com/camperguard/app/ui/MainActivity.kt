@@ -1,6 +1,8 @@
 package com.camperguard.app.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -35,19 +37,13 @@ class MainActivity : AppCompatActivity() {
     private var lastStealthTapMs = 0L
 
     private val alarmModeKeys = listOf(
-        "COMBO",
         "DUTCH_SIREN_ONLY",
-        "SIREN_AND_VOICE",
         "DOG_AND_VOICE",
-        "VOICE_ONLY",
         "CUSTOM"
     )
     private val alarmModeLabels = listOf(
-        "🔥 Комбо (Щелчок + Крик + Сирена полиции NL)",
-        "🇳🇱 Сирена полиции Нидерландов",
-        "🚨 Сирена полиции NL + Громкий крик",
-        "🐕 Злая собака + Громкий крик",
-        "🗣 Только злой мужской голос (TTS)",
+        "🇳🇱 Сирена полиции Нидерландов (через 20 сек)",
+        "🐕 Лай собаки",
         "🎵 Свой MP3/WAV файл"
     )
 
@@ -202,6 +198,19 @@ class MainActivity : AppCompatActivity() {
         binding.btnStealth.setOnClickListener {
             enterStealthMode(true)
         }
+
+        val copyLiveAction = View.OnClickListener {
+            val url = GuardService.uiState.value.liveUrl
+            if (url.isNotBlank()) {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("CamperGuard Live URL", url))
+                Toast.makeText(this, "Скопировано: $url", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Live-ссылка ещё запускается...", Toast.LENGTH_SHORT).show()
+            }
+        }
+        binding.btnCopyLiveUrl.setOnClickListener(copyLiveAction)
+        binding.tvLiveUrl.setOnClickListener(copyLiveAction)
 
         binding.btnDisableBatteryOpt.setOnClickListener {
             RealmeAntiSleepHelper.requestIgnoreBatteryOptimization(this)

@@ -50,14 +50,6 @@ class DeterrentSoundEngine(
     private val clackPcm by lazy { RealisticSoundSynth.generateMetallicClackPcm() }
     private val dogPcm by lazy { RealisticSoundSynth.generateDogBarkPcm() }
 
-    private val angryPhrases = listOf(
-        "Эй! Кто здесь?! Пошёл вон отсюда!",
-        "Стой! Ты куда лезешь?! Выходи быстро, я вызываю полицию!",
-        "Эй, мужик! Я не сплю! Убирайся сейчас же!",
-        "Внимание! Камера сняла твоё лицо! Видео уже отправлено владельцу!",
-        "Кто там?! Не подходи! Полиция уже едет!"
-    )
-
     init {
         tts = TextToSpeech(context, this)
     }
@@ -129,8 +121,8 @@ class DeterrentSoundEngine(
     }
 
     /**
-     * Triggers the deterrent sequence.
-     * - [allowDelayedSiren]: TRUE only when triggered by CAMERA motion (not vibration/sound sensors!).
+     * Triggers the deterrent sequence (NO cheesy TTS shouting!).
+     * - [allowDelayedSiren]: TRUE only when triggered by CAMERA motion (not vibration/sound sensors).
      * - [sirenDelaySec]: waits 20 seconds after camera motion before blasting the Dutch Police Siren.
      */
     fun triggerAlarm(
@@ -147,63 +139,30 @@ class DeterrentSoundEngine(
             try {
                 forceMaxVolume()
 
-                // Phase 1 (0..20s): immediate deterrent (voice / clack / dog / custom) WITHOUT siren yet
                 when (mode) {
                     "CUSTOM" -> {
                         if (customAudioUri.isNotBlank()) {
                             playCustomAudio(customAudioUri)
-                            delay(6000)
-                        } else {
-                            playPcmSync(clackPcm)
-                            speakAngryPhrase()
+                            delay(8000)
                         }
-                    }
-
-                    "DUTCH_SIREN_ONLY" -> {
-                        // Immediate warning voice while 20s countdown ticks before siren
-                        speakAngryPhrase()
-                    }
-
-                    "VOICE_ONLY" -> {
-                        playPcmSync(clackPcm)
-                        delay(150)
-                        speakAngryPhrase()
-                        delay(4200)
-                        speakAngryPhrase()
                     }
 
                     "DOG_AND_VOICE" -> {
                         playPcmSync(dogPcm)
-                        delay(150)
-                        speakAngryPhrase()
-                        delay(4000)
+                        delay(1500)
                         playPcmSync(dogPcm)
                     }
 
-                    else -> { // "COMBO" & "SIREN_AND_VOICE"
-                        playPcmSync(clackPcm)
-                        delay(120)
-                        speakAngryPhrase()
-                        delay(4200)
-                        speakAngryPhrase()
+                    else -> {
+                        // Silent/clean flash + dual-camera recording for 20s, then Dutch Police Siren!
+                        if (allowDelayedSiren) {
+                            if (sirenDelaySec > 0) {
+                                delay(sirenDelaySec * 1000L)
+                            }
+                            forceMaxVolume()
+                            playDutchPoliceSiren(durationMs = 25_000L)
+                        }
                     }
-                }
-
-                // Phase 2: Dutch Police Siren triggers ONLY on camera motion, strictly after 20 seconds!
-                val wantsSiren = allowDelayedSiren && (
-                    mode == "COMBO" || mode == "DUTCH_SIREN_ONLY" || mode == "SIREN_AND_VOICE"
-                    )
-                if (wantsSiren) {
-                    val alreadyElapsedSec = when (mode) {
-                        "DUTCH_SIREN_ONLY" -> 0
-                        else -> 5
-                    }
-                    val remainingMs = ((sirenDelaySec - alreadyElapsedSec).coerceAtLeast(0)) * 1000L
-                    if (remainingMs > 0) {
-                        delay(remainingMs)
-                    }
-                    forceMaxVolume()
-                    playDutchPoliceSiren(durationMs = 20_000L)
                 }
             } finally {
                 isPlayingAudio = false
@@ -272,11 +231,6 @@ class DeterrentSoundEngine(
         }
     }
 
-    private fun speakAngryPhrase() {
-        val phrase = angryPhrases[Random.nextInt(angryPhrases.size)]
-        speakText(phrase)
-    }
-
     private fun speakText(text: String) {
         if (!ttsReady) return
         val params = Bundle().apply {
@@ -333,7 +287,6 @@ class DeterrentSoundEngine(
             }
             alarmPlayer = mp
         } catch (_: Exception) {
-            speakAngryPhrase()
         }
     }
 
