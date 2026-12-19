@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -77,6 +78,8 @@ class GuardService : LifecycleService() {
     private var armCountdownJob: Job? = null
     private var watchJob: Job? = null
     private var batteryJob: Job? = null
+    private var ecoScheduleJob: Job? = null
+    private var lastEcoState: Boolean? = null
     private var lowBatteryWarned = false
     private var lastAlarmTriggerMs = 0L
 
@@ -130,6 +133,46 @@ class GuardService : LifecycleService() {
         startLiveServerIfEnabled()
         startTelegramPolling()
         startBatteryMonitor()
+        startEcoScheduler()
+    }
+
+    private fun isEcoActiveNow(): Boolean {
+        if (!config.ecoModeEnabled) return false
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return hour in 10..21 // 10:00 .. 21:59
+    }
+
+    private fun startEcoScheduler() {
+        ecoScheduleJob?.cancel()
+        ecoScheduleJob = lifecycleScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val ecoNow = isEcoActiveNow()
+                cameraController.isEcoMode = ecoNow
+                if (_uiState.value.mode == GuardMode.ARMED && lastEcoState != ecoNow) {
+                    lastEcoState = ecoNow
+                    if (ecoNow) {
+                        // Daytime Eco (10:00 - 22:00): pause snoring, throttle camera & patrol
+                        soundEngine.stopSnoring()
+                        _uiState.value = _uiState.value.copy(
+                            snoringActive = false,
+                            lastEvent = "[${nowTime()}] 🌿 Включён дневной Эко-режим (10:00–22:00)"
+                        )
+                        updateNotification("🌿 Эко-охрана (10:00–22:00)")
+                    } else {
+                        // Night Full Mode (22:00 - 10:00): resume snoring & full-speed low-light watch
+                        if (config.snoringEnabled) {
+                            soundEngine.startSnoring(config.snoringVolumePercent)
+                        }
+                        _uiState.value = _uiState.value.copy(
+                            snoringActive = config.snoringEnabled,
+                            lastEvent = "[${nowTime()}] 🌙 Включён ночной режим охраны (22:00–10:00)"
+                        )
+                        updateNotification("🛡 Ночная охрана (храп: ${if (config.snoringEnabled) "ВКЛ" else "ВЫКЛ"})")
+                    }
+                }
+                delay(60_000L)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -189,20 +232,26 @@ class GuardService : LifecycleService() {
         sensors.soundSensitivity = config.soundSensitivity
         sensors.start()
 
-        if (config.snoringEnabled) {
+        val ecoNow = isEcoActiveNow()
+        lastEcoState = ecoNow
+        cameraController.isEcoMode = ecoNow
+
+        val shouldSnoreNow = config.snoringEnabled && !ecoNow
+        if (shouldSnoreNow) {
             soundEngine.startSnoring(config.snoringVolumePercent)
         } else {
             soundEngine.stopSnoring()
         }
 
         val ts = nowTime()
+        val modeLabel = if (ecoNow) "🌿 ЭКО-РЕЖИМ (10:00–22:00)" else "🌙 НОЧНОЙ РЕЖИМ"
         _uiState.value = _uiState.value.copy(
             mode = GuardMode.ARMED,
             countdownSec = 0,
-            snoringActive = config.snoringEnabled,
-            lastEvent = "[$ts] Автодом под охраной (храп: ${if (config.snoringEnabled) "ВКЛ" else "ВЫКЛ"})"
+            snoringActive = shouldSnoreNow,
+            lastEvent = "[$ts] Под охраной • $modeLabel (храп: ${if (shouldSnoreNow) "ВКЛ" else "ВЫКЛ"})"
         )
-        updateNotification("🛡 Автодом под охраной")
+        updateNotification(if (ecoNow) "🌿 Эко-охрана (10:00–22:00)" else "🛡 Автодом под охраной")
 
         lifecycleScope.launch {
             telegram.sendMessage(
@@ -504,9 +553,10 @@ class GuardService : LifecycleService() {
 
                 "/status" -> {
                     val st = _uiState.value
+                    val ecoTxt = if (isEcoActiveNow()) "🌿 ЭКО (10:00–22:00)" else "🌙 НОЧНОЙ (22:00–10:00)"
                     telegram.sendMessage(
                         "📊 Статус Стража Автодома:\n" +
-                            "Режим: ${st.mode}\n" +
+                            "Режим: ${st.mode} ($ecoTxt)\n" +
                             "Батарея: ${getBatteryPercent()}%\n" +
                             "Храп: ${if (st.snoringActive) "ВКЛ" else "ВЫКЛ"}\n" +
                             "Вспышка: ${if (cameraController.isTorchOn) "ВКЛ" else "ВЫКЛ"}\n" +
@@ -634,6 +684,7 @@ class GuardService : LifecycleService() {
         armCountdownJob?.cancel()
         watchJob?.cancel()
         batteryJob?.cancel()
+        ecoScheduleJob?.cancel()
         telegram.stopCommandPolling()
         liveServer?.stop()
         sensors.stop()

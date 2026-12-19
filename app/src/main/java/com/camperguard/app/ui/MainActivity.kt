@@ -153,6 +153,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupUiFromConfig() {
+        binding.swEcoMode.isChecked = config.ecoModeEnabled
         binding.swSnoring.isChecked = config.snoringEnabled
         binding.sbSnoreVol.progress = config.snoringVolumePercent
         binding.tvSnoreVolLabel.text = "Громкость храпа: ${config.snoringVolumePercent}%"
@@ -321,6 +322,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveSettings(showToast: Boolean) {
+        config.ecoModeEnabled = binding.swEcoMode.isChecked
         config.snoringEnabled = binding.swSnoring.isChecked
         config.flashOnTrigger = binding.swFlash.isChecked
         config.flashStrobeMode = binding.swStrobe.isChecked

@@ -63,6 +63,9 @@ class GuardCameraController(
     var motionSensitivity: Int = 75
 
     @Volatile
+    var isEcoMode: Boolean = false
+
+    @Volatile
     var isTorchOn: Boolean = false
         private set
 
@@ -91,6 +94,7 @@ class GuardCameraController(
     private var motionPausedForFlash: Boolean = false
     private var flashPauseJob: Job? = null
     private var lastJpegCaptureMs: Long = 0L
+    private var lastMotionAnalyzeMs: Long = 0L
 
     fun startCamera(useFront: Boolean = false, onReady: () -> Unit = {}) {
         val future = ProcessCameraProvider.getInstance(context)
@@ -115,7 +119,8 @@ class GuardCameraController(
         stopPatrol()
         patrolJob = scope.launch {
             while (isActive) {
-                delay(7000L)
+                // Eco mode (10:00-22:00): switch cameras every 15s to save power; Night: every 7s
+                delay(if (isEcoMode) 15_000L else 7000L)
                 if (!isArmedProvider() || isRecording || needJpegFrames || isTorchOn) continue
                 val nextFront = !isFrontCamera
                 switchCamera(useFront = nextFront, settleMs = 2200L)
@@ -198,8 +203,12 @@ class GuardCameraController(
         try {
             val now = System.currentTimeMillis()
 
-            // Smooth ~15 FPS when Live viewer is connected, 1.2s baseline otherwise
-            val jpegInterval = if (needJpegFrames) 65L else 1200L
+            // Smooth ~15 FPS when Live viewer is connected; in Eco mode skip idle JPEG encoding
+            val jpegInterval = when {
+                needJpegFrames -> 65L
+                isEcoMode -> 4000L
+                else -> 1200L
+            }
             val jpegQuality = if (needJpegFrames) 65 else 76
             if (latestJpegFrame == null || (now - lastJpegCaptureMs >= jpegInterval)) {
                 val jpg = YuvToJpegHelper.toJpegBytes(image, quality = jpegQuality)
@@ -214,6 +223,10 @@ class GuardCameraController(
                 framesToSkipAfterBind--
                 return
             }
+
+            // Eco mode (10:00-22:00): analyze ~2 frames/sec instead of 30 FPS -> huge CPU/battery savings
+            if (isEcoMode && (now - lastMotionAnalyzeMs < 450L)) return
+            lastMotionAnalyzeMs = now
 
             val currentGrid = computeLuminanceGrid(image)
             val prev = bgGrid

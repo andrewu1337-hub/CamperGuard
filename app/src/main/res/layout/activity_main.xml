@@ -231,6 +231,14 @@
                         android:textStyle="bold" />
 
                     <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/swEcoMode"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="🌿 Эко-режим днём (10:00–22:00): без храпа, экономная камера"
+                        android:textColor="@color/accent_green_bright" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/swSnoring"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

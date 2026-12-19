@@ -103,6 +103,11 @@ class GuardConfig(context: Context) {
         get() = prefs.getString("camera_guard_mode", "PATROL") ?: "PATROL"
         set(value) = prefs.edit().putString("camera_guard_mode", value).apply()
 
+    // Daytime Eco Mode (10:00 - 22:00): saves ~40-50% power during the day
+    var ecoModeEnabled: Boolean
+        get() = prefs.getBoolean("eco_mode_enabled", true)
+        set(value) = prefs.edit().putBoolean("eco_mode_enabled", value).apply()
+
     // Anti-sleep / watchdog persistence (auto-resume after reboot or OS kill)
     var wasArmedPersisted: Boolean
         get() = prefs.getBoolean("was_armed_persisted", false)
