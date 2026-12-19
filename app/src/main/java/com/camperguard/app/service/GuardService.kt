@@ -272,33 +272,37 @@ class GuardService : LifecycleService() {
                 telegram.sendMessage(caption)
             }
 
-            // Record video clip with torch illuminating the scene
-            cameraController.recordVideoClip(
-                durationSeconds = config.videoDurationSeconds,
-                withTorch = config.flashOnTrigger
-            ) { videoFile ->
-                lifecycleScope.launch(Dispatchers.IO) {
-                    if (videoFile != null && videoFile.exists()) {
-                        telegram.sendVideo(videoFile, "🎥 Видео тревоги ($reason, $ts)")
-                        videoFile.delete()
-                    }
-                    // Restore armed state & snoring after alarm finishes
-                    delay(2000L)
-                    if (wasArmed && _uiState.value.mode == GuardMode.ALARM) {
-                        _uiState.value = _uiState.value.copy(
-                            mode = GuardMode.ARMED,
-                            snoringActive = config.snoringEnabled
-                        )
-                        updateNotification("🛡 Автодом под охраной")
-                        if (config.snoringEnabled) {
-                            soundEngine.startSnoring(config.snoringVolumePercent)
+            // Record videos from BOTH cameras (back with torch + front) and send each to Telegram!
+            cameraController.recordDualCameraVideos(
+                durationPerCameraSec = config.videoDurationSeconds.coerceAtMost(10),
+                withTorch = config.flashOnTrigger,
+                onVideoReady = { videoFile, camLabel ->
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        if (videoFile.exists()) {
+                            telegram.sendVideo(videoFile, "🎥 $camLabel ($reason, $ts)")
+                            videoFile.delete()
                         }
-                    } else if (!wasArmed) {
-                        _uiState.value = _uiState.value.copy(mode = GuardMode.DISARMED)
-                        updateNotification("Охрана выключена")
+                    }
+                },
+                onAllDone = {
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        delay(2000L)
+                        if (wasArmed && _uiState.value.mode == GuardMode.ALARM) {
+                            _uiState.value = _uiState.value.copy(
+                                mode = GuardMode.ARMED,
+                                snoringActive = config.snoringEnabled
+                            )
+                            updateNotification("🛡 Автодом под охраной")
+                            if (config.snoringEnabled) {
+                                soundEngine.startSnoring(config.snoringVolumePercent)
+                            }
+                        } else if (!wasArmed) {
+                            _uiState.value = _uiState.value.copy(mode = GuardMode.DISARMED)
+                            updateNotification("Охрана выключена")
+                        }
                     }
                 }
-            }
+            )
         }
     }
 
@@ -318,7 +322,8 @@ class GuardService : LifecycleService() {
                 else soundEngine.stopSnoring()
                 _uiState.value = _uiState.value.copy(snoringActive = on)
             },
-            onSay = { text -> soundEngine.speakCustomPhrase(text) }
+            onSay = { text -> soundEngine.speakCustomPhrase(text) },
+            onSwitchCamera = { useFront -> cameraController.switchCamera(useFront) }
         )
         server.start()
         liveServer = server
@@ -333,7 +338,8 @@ class GuardService : LifecycleService() {
                     telegram.sendMessage(
                         "🛡 Команды Стража Автодома:\n" +
                             "/photo — фото со вспышкой прямо сейчас\n" +
-                            "/video — записать видео (${config.videoDurationSeconds} сек) со вспышкой\n" +
+                            "/video — записать видео с ОБОИХ камер (задняя + передняя)\n" +
+                            "/cam front | back — переключить камеру\n" +
                             "/watch — серия живых фото каждые 3 сек (36 сек)\n" +
                             "/live — ссылка на прямую видеотрансляцию\n" +
                             "/say <текст> — крикнуть фразу через динамик\n" +
@@ -355,15 +361,27 @@ class GuardService : LifecycleService() {
                 }
 
                 "/video" -> {
-                    telegram.sendMessage("🎥 Записываю видео ${config.videoDurationSeconds} сек со вспышкой...")
-                    cameraController.recordVideoClip(config.videoDurationSeconds, withTorch = true) { file ->
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            if (file != null && file.exists()) {
-                                telegram.sendVideo(file, "🎥 Видео по запросу (${nowTime()})")
-                                file.delete()
-                            } else {
-                                telegram.sendMessage("⚠️ Не удалось записать видео")
+                    telegram.sendMessage("🎥 Записываю видео с ОБОИХ камер (задняя со вспышкой + передняя)...")
+                    cameraController.recordDualCameraVideos(
+                        durationPerCameraSec = config.videoDurationSeconds.coerceAtMost(10),
+                        withTorch = true,
+                        onVideoReady = { file, camLabel ->
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                if (file.exists()) {
+                                    telegram.sendVideo(file, "🎥 $camLabel (${nowTime()})")
+                                    file.delete()
+                                }
                             }
+                        },
+                        onAllDone = { }
+                    )
+                }
+
+                "/cam" -> {
+                    val front = args.lowercase().contains("front") || args.lowercase().contains("перед")
+                    cameraController.switchCamera(front) {
+                        lifecycleScope.launch {
+                            telegram.sendMessage(if (front) "🤳 Включена передняя камера" else "📷 Включена задняя камера")
                         }
                     }
                 }

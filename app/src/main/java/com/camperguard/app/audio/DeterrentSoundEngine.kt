@@ -9,20 +9,20 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
+import com.camperguard.app.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.random.Random
 
 /**
  * Manages:
- * 1. Realistic continuous snoring presence simulator (when armed and quiet)
- * 2. Multi-stage loud deterrent sequence on intrusion (metallic clack, guard dog, siren, Russian TTS yelling, or custom MP3/WAV)
- * 3. Remote TTS shouting via Telegram (/say <text>)
+ * 1. Real human snoring audio loop (R.raw.real_snore or user's custom MP3/OGG)
+ * 2. Authentic Netherlands Police two-tone siren (R.raw.dutch_police_siren)
+ * 3. Multi-stage loud deterrent sequence (Dutch police siren, metallic clack, guard dog, Russian TTS yelling, or custom MP3)
  */
 class DeterrentSoundEngine(
     private val context: Context,
@@ -42,17 +42,13 @@ class DeterrentSoundEngine(
     var isSnoringActive: Boolean = false
         private set
 
-    private var snoreJob: Job? = null
+    private var snorePlayer: MediaPlayer? = null
+    private var alarmPlayer: MediaPlayer? = null
     private var alarmJob: Job? = null
-    private var snoreTrack: AudioTrack? = null
     private var sfxTrack: AudioTrack? = null
-    private var customPlayer: MediaPlayer? = null
 
-    // Pre-synthesized PCM buffers (lazy initialized in background)
-    private val snorePcm by lazy { RealisticSoundSynth.generateSnoreLoopPcm() }
     private val clackPcm by lazy { RealisticSoundSynth.generateMetallicClackPcm() }
     private val dogPcm by lazy { RealisticSoundSynth.generateDogBarkPcm() }
-    private val sirenPcm by lazy { RealisticSoundSynth.generateAlarmSirenPcm() }
 
     private val angryPhrases = listOf(
         "Эй! Кто здесь?! Пошёл вон отсюда!",
@@ -76,44 +72,64 @@ class DeterrentSoundEngine(
                 tts?.setLanguage(Locale.getDefault())
                 ttsReady = true
             }
-            tts?.setPitch(0.76f) // Deep assertive male voice
+            tts?.setPitch(0.76f)
             tts?.setSpeechRate(1.06f)
         }
     }
 
     /**
-     * Starts the natural snoring presence loop at a realistic indoor volume.
+     * Starts real human snoring loop (R.raw.real_snore) via MediaPlayer.
      */
-    fun startSnoring(volumePercent: Int) {
+    fun startSnoring(volumePercent: Int, customSnoreUri: String = "") {
         if (isSnoringActive) return
         isSnoringActive = true
-        snoreJob?.cancel()
-        snoreJob = scope.launch(Dispatchers.IO) {
-            setMediaVolumePercent(volumePercent)
-            val pcm = snorePcm
-            val track = createTrack(pcm.size * 2, AudioTrack.MODE_STATIC, AudioAttributes.USAGE_MEDIA)
-            snoreTrack = track
-            track.write(pcm, 0, pcm.size)
-            track.setLoopPoints(0, pcm.size, -1)
-            track.play()
+        stopSnoringInternal()
+        isSnoringActive = true
+
+        scope.launch(Dispatchers.Main) {
+            try {
+                setMediaVolumePercent(volumePercent)
+                val mp = if (customSnoreUri.isNotBlank()) {
+                    MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        )
+                        setDataSource(context, Uri.parse(customSnoreUri))
+                        isLooping = true
+                        prepare()
+                    }
+                } else {
+                    MediaPlayer.create(context, R.raw.real_snore)?.apply {
+                        isLooping = true
+                    }
+                }
+                snorePlayer = mp
+                mp?.start()
+            } catch (_: Exception) {
+                isSnoringActive = false
+            }
         }
     }
 
     fun stopSnoring() {
         isSnoringActive = false
-        snoreJob?.cancel()
-        snoreJob = null
+        stopSnoringInternal()
+    }
+
+    private fun stopSnoringInternal() {
         try {
-            snoreTrack?.stop()
-            snoreTrack?.release()
+            snorePlayer?.stop()
+            snorePlayer?.release()
         } catch (_: Exception) {
         }
-        snoreTrack = null
+        snorePlayer = null
     }
 
     /**
      * Triggers the full loud deterrent sequence!
-     * Stops snoring immediately, forces 100% volume, plays realistic SFX + shouts via TTS.
      */
     fun triggerAlarm(mode: String, customAudioUri: String = "") {
         stopSnoring()
@@ -128,11 +144,14 @@ class DeterrentSoundEngine(
                     "CUSTOM" -> {
                         if (customAudioUri.isNotBlank()) {
                             playCustomAudio(customAudioUri)
-                            delay(5000)
+                            delay(6000)
                         } else {
-                            playPcmSync(clackPcm)
-                            speakAngryPhrase()
+                            playDutchPoliceSiren(durationMs = 5500L)
                         }
+                    }
+
+                    "DUTCH_SIREN_ONLY" -> {
+                        playDutchPoliceSiren(durationMs = 9000L)
                     }
 
                     "VOICE_ONLY" -> {
@@ -152,27 +171,22 @@ class DeterrentSoundEngine(
                     }
 
                     "SIREN_AND_VOICE" -> {
-                        playPcmSync(sirenPcm)
+                        playDutchPoliceSiren(durationMs = 4500L)
                         speakAngryPhrase()
                         delay(4000)
-                        playPcmSync(sirenPcm)
+                        playDutchPoliceSiren(durationMs = 4500L)
                     }
 
-                    else -> { // "COMBO" — maximum realism & deterrence
-                        // 1. Sharp metallic clack (waking up / grabbing gear)
+                    else -> { // "COMBO" — Dutch police siren + metallic clack + angry voice
                         playPcmSync(clackPcm)
                         delay(100)
-                        // 2. Angry voice shouting
                         speakAngryPhrase()
-                        delay(3800)
-                        // 3. Guard dog barking
-                        playPcmSync(dogPcm)
+                        delay(3600)
+                        playDutchPoliceSiren(durationMs = 5000L)
                         delay(200)
-                        // 4. Second warning phrase
                         speakAngryPhrase()
                         delay(3800)
-                        // 5. Piercing alarm horn
-                        playPcmSync(sirenPcm)
+                        playDutchPoliceSiren(durationMs = 4500L)
                     }
                 }
             } finally {
@@ -181,12 +195,8 @@ class DeterrentSoundEngine(
         }
     }
 
-    /**
-     * Speaks a custom phrase immediately at 100% volume (e.g., from Telegram /say command).
-     */
     fun speakCustomPhrase(text: String) {
-        val wasSnoring = isSnoringActive
-        if (wasSnoring) stopSnoring()
+        if (isSnoringActive) stopSnoring()
         scope.launch(Dispatchers.IO) {
             isPlayingAudio = true
             try {
@@ -209,11 +219,11 @@ class DeterrentSoundEngine(
         }
         sfxTrack = null
         try {
-            customPlayer?.stop()
-            customPlayer?.release()
+            alarmPlayer?.stop()
+            alarmPlayer?.release()
         } catch (_: Exception) {
         }
-        customPlayer = null
+        alarmPlayer = null
         try {
             tts?.stop()
         } catch (_: Exception) {
@@ -226,6 +236,24 @@ class DeterrentSoundEngine(
         stopAlarm()
         tts?.shutdown()
         tts = null
+    }
+
+    private suspend fun playDutchPoliceSiren(durationMs: Long) {
+        try {
+            val mp = MediaPlayer.create(context, R.raw.dutch_police_siren) ?: return
+            mp.isLooping = true
+            mp.setVolume(1.0f, 1.0f)
+            alarmPlayer = mp
+            mp.start()
+            delay(durationMs)
+            try {
+                mp.stop()
+                mp.release()
+            } catch (_: Exception) {
+            }
+            if (alarmPlayer === mp) alarmPlayer = null
+        } catch (_: Exception) {
+        }
     }
 
     private fun speakAngryPhrase() {
@@ -243,7 +271,23 @@ class DeterrentSoundEngine(
     }
 
     private suspend fun playPcmSync(pcm: ShortArray) {
-        val track = createTrack(pcm.size * 2, AudioTrack.MODE_STATIC, AudioAttributes.USAGE_ALARM)
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(RealisticSoundSynth.SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(pcm.size * 2)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
         sfxTrack = track
         track.write(pcm, 0, pcm.size)
         track.play()
@@ -271,30 +315,10 @@ class DeterrentSoundEngine(
                 prepare()
                 start()
             }
-            customPlayer = mp
+            alarmPlayer = mp
         } catch (_: Exception) {
             speakAngryPhrase()
         }
-    }
-
-    private fun createTrack(bufferBytes: Int, mode: Int, usage: Int): AudioTrack {
-        return AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(usage)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(RealisticSoundSynth.SAMPLE_RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(bufferBytes)
-            .setTransferMode(mode)
-            .build()
     }
 
     private fun forceMaxVolume() {

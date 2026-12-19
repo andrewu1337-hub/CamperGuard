@@ -36,15 +36,17 @@ class MainActivity : AppCompatActivity() {
 
     private val alarmModeKeys = listOf(
         "COMBO",
-        "DOG_AND_VOICE",
+        "DUTCH_SIREN_ONLY",
         "SIREN_AND_VOICE",
+        "DOG_AND_VOICE",
         "VOICE_ONLY",
         "CUSTOM"
     )
     private val alarmModeLabels = listOf(
-        "🔥 Комбо (Щелчок + Крик + Собака + Сирена)",
+        "🔥 Комбо (Щелчок + Крик + Сирена полиции NL)",
+        "🇳🇱 Сирена полиции Нидерландов",
+        "🚨 Сирена полиции NL + Громкий крик",
         "🐕 Злая собака + Громкий крик",
-        "🚨 Сирена + Громкий крик",
         "🗣 Только злой мужской голос (TTS)",
         "🎵 Свой MP3/WAV файл"
     )

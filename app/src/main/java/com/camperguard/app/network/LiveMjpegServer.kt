@@ -18,9 +18,12 @@ import java.net.URLDecoder
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Built-in lightweight HTTP Live Stream & Remote Control server (MJPEG).
- * Lets the owner watch real-time camera video in any browser, toggle flashlight,
- * trigger alarm/yell, toggle snoring, or speak custom Russian text live!
+ * Built-in HTTP Live Stream & Remote Control server:
+ * - / : Mobile-friendly Live Dashboard with both MJPEG & Snapshot auto-refresh fallback
+ * - /stream : Multipart MJPEG live stream
+ * - /snapshot.jpg : Instant single JPEG frame (100% compatible with all mobile browsers)
+ * - /api/camera?front=1|0 : Switch between Back and Front cameras live!
+ * - /api/flash?on=1|0, /api/yell, /api/snore?on=1|0, /api/say?text=...
  */
 class LiveMjpegServer(
     private val port: Int,
@@ -30,7 +33,8 @@ class LiveMjpegServer(
     private val onFlashToggle: (Boolean) -> Unit,
     private val onYell: () -> Unit,
     private val onSnoreToggle: (Boolean) -> Unit,
-    private val onSay: (String) -> Unit
+    private val onSay: (String) -> Unit,
+    private val onSwitchCamera: (useFront: Boolean) -> Unit
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -41,6 +45,7 @@ class LiveMjpegServer(
         acceptJob = scope.launch(Dispatchers.IO) {
             try {
                 val ss = ServerSocket(port)
+                ss.reuseAddress = true
                 serverSocket = ss
                 while (isActive && !ss.isClosed) {
                     val client = ss.accept()
@@ -62,10 +67,23 @@ class LiveMjpegServer(
         serverSocket = null
     }
 
+    /**
+     * Prefers Wi-Fi / Hotspot interfaces (wlan0, ap0, swlan0) over carrier CGNAT (rmnet).
+     */
     fun getLocalIpAddress(): String {
         return try {
-            NetworkInterface.getNetworkInterfaces().toList()
-                .flatMap { it.inetAddresses.toList() }
+            val ifaces = NetworkInterface.getNetworkInterfaces().toList()
+                .filter { it.isUp && !it.isLoopback }
+            val wifiIface = ifaces.firstOrNull {
+                val n = it.name.lowercase()
+                n.startsWith("wlan") || n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("eth")
+            }
+            val preferredIp = wifiIface?.inetAddresses?.toList()
+                ?.firstOrNull { !it.isLoopbackAddress && it is Inet4Address }
+                ?.hostAddress
+            if (preferredIp != null) return preferredIp
+
+            ifaces.flatMap { it.inetAddresses.toList() }
                 .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }
                 ?.hostAddress ?: "127.0.0.1"
         } catch (_: Exception) {
@@ -76,16 +94,27 @@ class LiveMjpegServer(
     private suspend fun handleClient(socket: Socket) {
         socket.use { s ->
             try {
+                s.soTimeout = 15000
                 val reader = BufferedReader(InputStreamReader(s.getInputStream()))
                 val requestLine = reader.readLine() ?: return
+                // Drain remaining HTTP request headers so Chrome/Safari never receive TCP RST
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                }
+
                 val path = requestLine.split(" ").getOrNull(1) ?: "/"
                 val out = s.getOutputStream()
 
                 when {
                     path.startsWith("/stream") -> serveMjpegStream(out)
+                    path.startsWith("/snapshot.jpg") -> serveSnapshot(out)
                     path.startsWith("/api/flash") -> {
-                        val on = path.contains("on=1")
-                        onFlashToggle(on)
+                        onFlashToggle(path.contains("on=1"))
+                        sendText(out, "OK")
+                    }
+                    path.startsWith("/api/camera") -> {
+                        onSwitchCamera(path.contains("front=1"))
                         sendText(out, "OK")
                     }
                     path.startsWith("/api/yell") -> {
@@ -93,8 +122,7 @@ class LiveMjpegServer(
                         sendText(out, "OK")
                     }
                     path.startsWith("/api/snore") -> {
-                        val on = path.contains("on=1")
-                        onSnoreToggle(on)
+                        onSnoreToggle(path.contains("on=1"))
                         sendText(out, "OK")
                     }
                     path.startsWith("/api/say") -> {
@@ -107,6 +135,37 @@ class LiveMjpegServer(
                 }
             } catch (_: Exception) {
             }
+        }
+    }
+
+    private suspend fun serveSnapshot(out: OutputStream) {
+        onStreamClientsChanged(activeStreamClients.get() + 1)
+        try {
+            var jpeg = frameProvider()
+            var tries = 0
+            while (jpeg == null && tries < 10) {
+                delay(120L)
+                jpeg = frameProvider()
+                tries++
+            }
+            if (jpeg == null) {
+                val resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                out.write(resp.toByteArray())
+                out.flush()
+                return
+            }
+            val header = (
+                "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: image/jpeg\r\n" +
+                    "Content-Length: ${jpeg.size}\r\n" +
+                    "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
+                    "Connection: close\r\n\r\n"
+                ).toByteArray()
+            out.write(header)
+            out.write(jpeg)
+            out.flush()
+        } finally {
+            onStreamClientsChanged(activeStreamClients.get())
         }
     }
 
@@ -136,7 +195,7 @@ class LiveMjpegServer(
                     out.write("\r\n".toByteArray())
                     out.flush()
                 }
-                delay(200L)
+                delay(220L)
             }
         } catch (_: Exception) {
         } finally {
@@ -146,7 +205,7 @@ class LiveMjpegServer(
     }
 
     private fun sendText(out: OutputStream, body: String) {
-        val resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.length}\r\n\r\n$body"
+        val resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
         out.write(resp.toByteArray())
         out.flush()
     }
@@ -161,20 +220,26 @@ class LiveMjpegServer(
               <title>Страж Автодома — Live</title>
               <style>
                 body { background:#0d1117; color:#f0f6fc; font-family:sans-serif; margin:0; padding:14px; text-align:center; }
-                img { width:100%; max-width:640px; border-radius:12px; border:2px solid #30363d; background:#000; }
-                .row { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin:12px 0; }
-                button { padding:12px 16px; border:none; border-radius:10px; font-weight:bold; font-size:15px; cursor:pointer; color:#fff; }
-                .red { background:#da3633; } .blue { background:#1f6feb; } .green { background:#238636; } .gray { background:#30363d; }
-                input { padding:11px; border-radius:8px; border:1px solid #30363d; background:#161b22; color:#fff; width:65%; max-width:360px; font-size:15px; }
+                img { width:100%; max-width:560px; min-height:240px; border-radius:12px; border:2px solid #30363d; background:#000; object-fit:contain; }
+                .row { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin:10px 0; }
+                button { padding:11px 14px; border:none; border-radius:10px; font-weight:bold; font-size:14px; cursor:pointer; color:#fff; }
+                .red { background:#da3633; } .blue { background:#1f6feb; } .green { background:#238636; } .gray { background:#30363d; } .orange { background:#d29922; }
+                input { padding:11px; border-radius:8px; border:1px solid #30363d; background:#161b22; color:#fff; width:62%; max-width:340px; font-size:14px; }
+                .hint { color:#8b949e; font-size:12px; margin-top:6px; }
               </style>
             </head>
             <body>
               <h2>🛡 Страж Автодома — Прямой эфир</h2>
-              <img src="/stream" alt="Live Camera" />
+              <img id="liveImg" src="/snapshot.jpg" alt="Live Camera" />
+              <div class="hint" id="fpsInfo">Подключение к камере...</div>
               <div class="row">
-                <button class="red" onclick="fetch('/api/yell')">🔊 КРИК + ТРЕВОГА</button>
+                <button class="orange" onclick="switchCam(0)">📷 Задняя камера</button>
+                <button class="orange" onclick="switchCam(1)">🤳 Передняя камера</button>
+              </div>
+              <div class="row">
+                <button class="red" onclick="fetch('/api/yell')">🚨 СИРЕНА NL + КРИК</button>
                 <button class="blue" onclick="fetch('/api/flash?on=1')">🔦 Вспышка ВКЛ</button>
-                <button class="gray" onclick="fetch('/api/flash?on=0')">🔦 Вспышка ВЫКЛ</button>
+                <button class="gray" onclick="fetch('/api/flash?on=0')">🔦 ВЫКЛ</button>
               </div>
               <div class="row">
                 <button class="green" onclick="fetch('/api/snore?on=1')">😴 Храп ВКЛ</button>
@@ -185,6 +250,28 @@ class LiveMjpegServer(
                 <button class="blue" onclick="say()">📢 Сказать</button>
               </div>
               <script>
+                const img = document.getElementById('liveImg');
+                const info = document.getElementById('fpsInfo');
+                let frames = 0;
+                function nextFrame() {
+                  const loader = new Image();
+                  loader.onload = () => {
+                    img.src = loader.src;
+                    frames++;
+                    info.textContent = '🟢 Прямой эфир активен (кадр #' + frames + ')';
+                    setTimeout(nextFrame, 250);
+                  };
+                  loader.onerror = () => {
+                    info.textContent = '⏳ Переподключение к камере...';
+                    setTimeout(nextFrame, 800);
+                  };
+                  loader.src = '/snapshot.jpg?t=' + Date.now();
+                }
+                nextFrame();
+                function switchCam(f) {
+                  info.textContent = '🔄 Переключаю камеру...';
+                  fetch('/api/camera?front=' + f);
+                }
                 function say() {
                   const v = document.getElementById('txt').value.trim();
                   if (!v) return;
@@ -196,7 +283,7 @@ class LiveMjpegServer(
             </html>
         """.trimIndent()
         val bytes = html.toByteArray(Charsets.UTF_8)
-        val header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\n\r\n"
+        val header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
         out.write(header.toByteArray())
         out.write(bytes)
         out.flush()

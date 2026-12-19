@@ -3,6 +3,8 @@ package com.camperguard.app.camera
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.util.Size
 import androidx.camera.core.Camera
@@ -30,10 +32,10 @@ import kotlin.math.abs
 
 /**
  * Handles CameraX lifecycle in the foreground service:
+ * - Supports BOTH Back and Front cameras (sequential dual-camera video recording + live switching!)
  * - Low-light adaptive motion detection on downsampled Y-plane grid (32x24)
  * - Flashlight steady beam & blinding strobe mode
- * - Instant JPEG frame extraction for Telegram /photo & Live MJPEG Server
- * - 720p/SD MP4 video recording with audio
+ * - Reliable upright JPEG frame extraction via CameraX ImageProxy.toBitmap()
  */
 class GuardCameraController(
     private val context: Context,
@@ -41,6 +43,7 @@ class GuardCameraController(
     private val scope: CoroutineScope,
     private val onMotionDetected: (score: Float) -> Unit
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
     private var camera: Camera? = null
@@ -49,10 +52,14 @@ class GuardCameraController(
     private var strobeJob: Job? = null
 
     @Volatile
+    var isFrontCamera: Boolean = false
+        private set
+
+    @Volatile
     var motionEnabled: Boolean = true
 
     @Volatile
-    var motionSensitivity: Int = 75 // 1..100
+    var motionSensitivity: Int = 75
 
     @Volatile
     var isTorchOn: Boolean = false
@@ -69,20 +76,19 @@ class GuardCameraController(
     var latestJpegFrame: ByteArray? = null
         private set
 
-    // Motion detector state (32x24 luminance grid suppresses high-ISO dark noise)
     private val gridW = 32
     private val gridH = 24
     private var bgGrid: FloatArray? = null
     private var ignoreMotionUntilMs: Long = 0L
     private var lastJpegCaptureMs: Long = 0L
 
-    fun startCamera(onReady: () -> Unit = {}) {
+    fun startCamera(useFront: Boolean = false, onReady: () -> Unit = {}) {
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
                 val provider = future.get()
                 cameraProvider = provider
-                bindUseCases(provider)
+                bindUseCases(provider, useFront)
                 onReady()
             } catch (e: Exception) {
                 Log.e("GuardCamera", "Failed to start camera", e)
@@ -90,8 +96,35 @@ class GuardCameraController(
         }, ContextCompat.getMainExecutor(context))
     }
 
-    private fun bindUseCases(provider: ProcessCameraProvider) {
+    fun switchCamera(useFront: Boolean, onReady: () -> Unit = {}) {
+        if (isRecording) return
+        mainHandler.post {
+            val provider = cameraProvider
+            if (provider != null) {
+                try {
+                    bindUseCases(provider, useFront)
+                    onReady()
+                } catch (e: Exception) {
+                    Log.e("GuardCamera", "Failed to switch camera", e)
+                    onReady()
+                }
+            } else {
+                startCamera(useFront, onReady)
+            }
+        }
+    }
+
+    private fun bindUseCases(provider: ProcessCameraProvider, useFront: Boolean) {
         provider.unbindAll()
+        isFrontCamera = useFront
+        bgGrid = null
+        latestJpegFrame = null
+
+        val selector = if (useFront) {
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        }
 
         val analysis = ImageAnalysis.Builder()
             .setTargetResolution(Size(640, 480))
@@ -110,7 +143,7 @@ class GuardCameraController(
 
         camera = provider.bindToLifecycle(
             lifecycleOwner,
-            CameraSelector.DEFAULT_BACK_CAMERA,
+            selector,
             analysis,
             videoCapture
         )
@@ -124,7 +157,6 @@ class GuardCameraController(
         } catch (_: Exception) {
         }
 
-        // Ignore first 2 seconds while auto-exposure settles
         ignoreMotionUntilMs = System.currentTimeMillis() + 2000L
     }
 
@@ -132,10 +164,14 @@ class GuardCameraController(
         try {
             val now = System.currentTimeMillis()
 
-            // Capture JPEG frame for Live MJPEG or on-demand Telegram snapshot (~5 fps max)
-            if ((needJpegFrames || latestJpegFrame == null) && (now - lastJpegCaptureMs >= 180L)) {
-                latestJpegFrame = YuvToJpegHelper.toJpegBytes(image, quality = 72)
-                lastJpegCaptureMs = now
+            // Keep fresh JPEG frames ready for Live Dashboard & Telegram snapshots
+            val jpegInterval = if (needJpegFrames) 200L else 1200L
+            if (latestJpegFrame == null || (now - lastJpegCaptureMs >= jpegInterval)) {
+                val jpg = YuvToJpegHelper.toJpegBytes(image, quality = 74)
+                if (jpg != null) {
+                    latestJpegFrame = jpg
+                    lastJpegCaptureMs = now
+                }
             }
 
             if (!motionEnabled || now < ignoreMotionUntilMs) return
@@ -147,29 +183,20 @@ class GuardCameraController(
                 return
             }
 
-            // Adaptive sensitivity mapping:
-            // Higher sensitivity -> lower pixel-diff threshold & fewer changed cells required
             val pixelThreshold = (34f - (motionSensitivity * 0.24f)).coerceIn(8f, 34f)
             val requiredChangedRatio = (0.14f - (motionSensitivity * 0.0011f)).coerceIn(0.025f, 0.14f)
 
             var changedCells = 0
-            var totalDiff = 0f
             for (i in currentGrid.indices) {
                 val diff = abs(currentGrid[i] - prev[i])
-                if (diff > pixelThreshold) {
-                    changedCells++
-                    totalDiff += diff
-                }
-                // Slow exponential moving average adapts to gradual lighting shifts
+                if (diff > pixelThreshold) changedCells++
                 prev[i] = prev[i] * 0.90f + currentGrid[i] * 0.10f
             }
 
             val changedRatio = changedCells.toFloat() / currentGrid.size
             if (changedRatio >= requiredChangedRatio) {
-                // Cooldown so a single motion doesn't spam callbacks every frame
                 ignoreMotionUntilMs = now + 2500L
-                val score = (changedRatio * 100f)
-                onMotionDetected(score)
+                onMotionDetected(changedRatio * 100f)
             }
         } catch (e: Exception) {
             Log.w("GuardCamera", "Frame analysis error", e)
@@ -185,6 +212,7 @@ class GuardCameraController(
         val pixelStride = yPlane.pixelStride
         val w = image.width
         val h = image.height
+        val limit = buf.limit()
 
         val cellW = (w / gridW).coerceAtLeast(1)
         val cellH = (h / gridH).coerceAtLeast(1)
@@ -201,9 +229,11 @@ class GuardCameraController(
                     val rowOffset = y * rowStride
                     var x = xStart
                     while (x < xStart + cellW && x < w) {
-                        val v = buf.get(rowOffset + x * pixelStride).toInt() and 0xFF
-                        sum += v
-                        count++
+                        val idx = rowOffset + x * pixelStride
+                        if (idx < limit) {
+                            sum += buf.get(idx).toInt() and 0xFF
+                            count++
+                        }
                         x += 2
                     }
                     y += 2
@@ -216,8 +246,11 @@ class GuardCameraController(
 
     fun setTorch(on: Boolean) {
         stopStrobe()
+        if (isFrontCamera) {
+            isTorchOn = false
+            return
+        }
         isTorchOn = on
-        // Ignore sudden brightness jump for 1.8s so torch doesn't self-trigger motion
         ignoreMotionUntilMs = System.currentTimeMillis() + 1800L
         try {
             camera?.cameraControl?.enableTorch(on)
@@ -226,12 +259,9 @@ class GuardCameraController(
         }
     }
 
-    /**
-     * Blinding strobe burst for [durationMs], then holds torch steady [keepOnAfter]
-     * so recorded video is clearly illuminated without flicker.
-     */
-    fun triggerFlashAlert(strobe: Boolean, durationMs: Long = 2200L, keepOnAfter: Boolean = true) {
+    fun triggerFlashAlert(strobe: Boolean, durationMs: Long = 2000L, keepOnAfter: Boolean = true) {
         stopStrobe()
+        if (isFrontCamera) return
         ignoreMotionUntilMs = System.currentTimeMillis() + durationMs + 2000L
         if (!strobe) {
             setTorch(true)
@@ -262,51 +292,102 @@ class GuardCameraController(
         strobeJob = null
     }
 
-    /**
-     * Captures a fresh JPEG snapshot (optionally turning on torch briefly for pitch-dark scenes).
-     */
     suspend fun captureFreshPhoto(useFlash: Boolean): ByteArray? {
         val wasTorchOn = isTorchOn
         val prevNeed = needJpegFrames
         needJpegFrames = true
-        if (useFlash && !wasTorchOn) {
+        if (useFlash && !wasTorchOn && !isFrontCamera) {
             setTorch(true)
-            delay(550L) // Let auto-exposure adjust to flash
+            delay(550L)
         } else {
-            delay(250L)
+            delay(300L)
         }
         val frame = latestJpegFrame
         needJpegFrames = prevNeed
-        if (useFlash && !wasTorchOn && !isRecording) {
+        if (useFlash && !wasTorchOn && !isRecording && !isFrontCamera) {
             setTorch(false)
         }
         return frame
     }
 
     /**
-     * Records an MP4 clip for [durationSeconds] and delivers the File to [onFinished].
+     * Records from BOTH cameras sequentially:
+     * 1) Back camera (with bright LED torch ON) -> onVideoReady(file, "Задняя камера")
+     * 2) Front camera -> onVideoReady(file, "Передняя камера")
+     * 3) Restores back camera -> onAllDone()
      */
-    fun recordVideoClip(
-        durationSeconds: Int,
+    fun recordDualCameraVideos(
+        durationPerCameraSec: Int,
         withTorch: Boolean,
-        onFinished: (File?) -> Unit
+        onVideoReady: (file: File, cameraLabel: String) -> Unit,
+        onAllDone: () -> Unit
     ) {
         if (isRecording) {
-            onFinished(null)
+            onAllDone()
             return
         }
+        // Step 1: Ensure back camera is active, then record back camera video
+        val startBack = {
+            recordSingleCameraClip(
+                durationSeconds = durationPerCameraSec,
+                withTorch = withTorch,
+                filePrefix = "back"
+            ) { backFile ->
+                if (backFile != null) {
+                    onVideoReady(backFile, "Задняя камера")
+                }
+                // Step 2: Switch to front camera and record front camera video
+                switchCamera(useFront = true) {
+                    scope.launch {
+                        delay(500L) // Let front camera initialize exposure
+                        recordSingleCameraClip(
+                            durationSeconds = durationPerCameraSec,
+                            withTorch = false,
+                            filePrefix = "front"
+                        ) { frontFile ->
+                            if (frontFile != null) {
+                                onVideoReady(frontFile, "Передняя камера")
+                            }
+                            // Step 3: Switch back to back camera for guarding & flash
+                            switchCamera(useFront = false) {
+                                onAllDone()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isFrontCamera) {
+            switchCamera(useFront = false) {
+                scope.launch {
+                    delay(400L)
+                    startBack()
+                }
+            }
+        } else {
+            startBack()
+        }
+    }
+
+    private fun recordSingleCameraClip(
+        durationSeconds: Int,
+        withTorch: Boolean,
+        filePrefix: String,
+        onFinished: (File?) -> Unit
+    ) {
         val vc = videoCapture ?: run {
             onFinished(null)
             return
         }
 
         isRecording = true
-        if (withTorch) {
+        if (withTorch && !isFrontCamera) {
             setTorch(true)
         }
 
         val outDir = File(context.cacheDir, "videos").apply { mkdirs() }
-        val videoFile = File(outDir, "alert_${System.currentTimeMillis()}.mp4")
+        val videoFile = File(outDir, "${filePrefix}_${System.currentTimeMillis()}.mp4")
         val outputOptions = FileOutputOptions.Builder(videoFile).build()
 
         var pending = vc.output.prepareRecording(context, outputOptions)
@@ -322,11 +403,11 @@ class GuardCameraController(
             if (event is VideoRecordEvent.Finalize) {
                 isRecording = false
                 activeRecording = null
-                if (withTorch) {
+                if (withTorch && !isFrontCamera) {
                     setTorch(false)
                 }
                 if (event.hasError()) {
-                    Log.e("GuardCamera", "Video error: ${event.error}")
+                    Log.e("GuardCamera", "Video error ($filePrefix): ${event.error}")
                     onFinished(null)
                 } else {
                     onFinished(videoFile)
@@ -334,7 +415,6 @@ class GuardCameraController(
             }
         }
 
-        // Stop automatically after durationSeconds
         scope.launch {
             delay(durationSeconds * 1000L)
             try {
