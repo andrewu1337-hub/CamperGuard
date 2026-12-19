@@ -38,7 +38,17 @@ class LiveMjpegServer(
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    private var keepAliveResetJob: Job? = null
     private val activeStreamClients = AtomicInteger(0)
+
+    private fun markSnapshotActivity() {
+        onStreamClientsChanged(activeStreamClients.get() + 1)
+        keepAliveResetJob?.cancel()
+        keepAliveResetJob = scope.launch {
+            delay(5000L)
+            onStreamClientsChanged(activeStreamClients.get())
+        }
+    }
 
     fun start() {
         stop()
@@ -151,34 +161,30 @@ class LiveMjpegServer(
     }
 
     private suspend fun serveSnapshot(out: OutputStream) {
-        onStreamClientsChanged(activeStreamClients.get() + 1)
-        try {
-            var jpeg = frameProvider()
-            var tries = 0
-            while (jpeg == null && tries < 10) {
-                delay(120L)
-                jpeg = frameProvider()
-                tries++
-            }
-            if (jpeg == null) {
-                val resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                out.write(resp.toByteArray())
-                out.flush()
-                return
-            }
-            val header = (
-                "HTTP/1.1 200 OK\r\n" +
-                    "Content-Type: image/jpeg\r\n" +
-                    "Content-Length: ${jpeg.size}\r\n" +
-                    "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
-                    "Connection: close\r\n\r\n"
-                ).toByteArray()
-            out.write(header)
-            out.write(jpeg)
-            out.flush()
-        } finally {
-            onStreamClientsChanged(activeStreamClients.get())
+        markSnapshotActivity()
+        var jpeg = frameProvider()
+        var tries = 0
+        while (jpeg == null && tries < 10) {
+            delay(80L)
+            jpeg = frameProvider()
+            tries++
         }
+        if (jpeg == null) {
+            val resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            out.write(resp.toByteArray())
+            out.flush()
+            return
+        }
+        val header = (
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: image/jpeg\r\n" +
+                "Content-Length: ${jpeg.size}\r\n" +
+                "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
+                "Connection: close\r\n\r\n"
+            ).toByteArray()
+        out.write(header)
+        out.write(jpeg)
+        out.flush()
     }
 
     private suspend fun serveMjpegStream(out: OutputStream) {
@@ -207,7 +213,7 @@ class LiveMjpegServer(
                     out.write("\r\n".toByteArray())
                     out.flush()
                 }
-                delay(220L)
+                delay(70L)
             }
         } catch (_: Exception) {
         } finally {
@@ -242,8 +248,8 @@ class LiveMjpegServer(
             </head>
             <body>
               <h2>🛡 Страж Автодома — Прямой эфир</h2>
-              <img id="liveImg" src="/snapshot.jpg" alt="Live Camera" />
-              <div class="hint" id="fpsInfo">Подключение к камере...</div>
+              <img id="liveImg" src="/stream" alt="Live Camera" />
+              <div class="hint" id="fpsInfo">🟢 Прямой видеопоток (~15 FPS)</div>
               <div class="row">
                 <button class="orange" onclick="switchCam(0)">📷 Задняя камера</button>
                 <button class="orange" onclick="switchCam(1)">🤳 Передняя камера</button>
@@ -264,25 +270,34 @@ class LiveMjpegServer(
               <script>
                 const img = document.getElementById('liveImg');
                 const info = document.getElementById('fpsInfo');
+                let fallbackStarted = false;
                 let frames = 0;
-                function nextFrame() {
-                  const loader = new Image();
-                  loader.onload = () => {
-                    img.src = loader.src;
-                    frames++;
-                    info.textContent = '🟢 Прямой эфир активен (кадр #' + frames + ')';
-                    setTimeout(nextFrame, 250);
-                  };
-                  loader.onerror = () => {
-                    info.textContent = '⏳ Переподключение к камере...';
-                    setTimeout(nextFrame, 800);
-                  };
-                  loader.src = '/snapshot.jpg?t=' + Date.now();
-                }
-                nextFrame();
+                // Auto-fallback to fast ~12 FPS snapshot loop if browser blocks MJPEG
+                img.onerror = () => {
+                  if (fallbackStarted) return;
+                  fallbackStarted = true;
+                  function nextFrame() {
+                    const loader = new Image();
+                    loader.onload = () => {
+                      img.src = loader.src;
+                      frames++;
+                      info.textContent = '🟢 Прямой эфир активен (кадр #' + frames + ')';
+                      setTimeout(nextFrame, 75);
+                    };
+                    loader.onerror = () => {
+                      info.textContent = '⏳ Переподключение к камере...';
+                      setTimeout(nextFrame, 500);
+                    };
+                    loader.src = '/snapshot.jpg?t=' + Date.now();
+                  }
+                  nextFrame();
+                };
                 function switchCam(f) {
                   info.textContent = '🔄 Переключаю камеру...';
                   fetch('/api/camera?front=' + f);
+                  if (!fallbackStarted) {
+                    setTimeout(() => { img.src = '/stream?t=' + Date.now(); }, 600);
+                  }
                 }
                 function say() {
                   const v = document.getElementById('txt').value.trim();

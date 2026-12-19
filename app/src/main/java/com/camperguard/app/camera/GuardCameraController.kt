@@ -188,10 +188,11 @@ class GuardCameraController(
         try {
             val now = System.currentTimeMillis()
 
-            // Keep fresh JPEG frames ready for Live Dashboard & Telegram snapshots
-            val jpegInterval = if (needJpegFrames) 200L else 1200L
+            // Smooth ~15 FPS when Live viewer is connected, 1.2s baseline otherwise
+            val jpegInterval = if (needJpegFrames) 65L else 1200L
+            val jpegQuality = if (needJpegFrames) 65 else 76
             if (latestJpegFrame == null || (now - lastJpegCaptureMs >= jpegInterval)) {
-                val jpg = YuvToJpegHelper.toJpegBytes(image, quality = 74)
+                val jpg = YuvToJpegHelper.toJpegBytes(image, quality = jpegQuality)
                 if (jpg != null) {
                     latestJpegFrame = jpg
                     lastJpegCaptureMs = now
