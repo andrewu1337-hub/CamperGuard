@@ -382,25 +382,30 @@ class LiveMjpegServer(
     }
 
     private fun sendHtmlDashboard(out: OutputStream) {
+        val ver = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
+        } catch (_: Exception) {
+            "1.0"
+        }
         val html = """
             <!DOCTYPE html>
             <html lang="ru">
             <head>
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width,initial-scale=1" />
-              <title>Страж Автодома — Live</title>
+              <title>Страж Автодома v$ver — Live</title>
               <style>
                 body { background:#0d1117; color:#f0f6fc; font-family:sans-serif; margin:0; padding:14px; text-align:center; }
                 img { width:100%; max-width:560px; min-height:240px; border-radius:12px; border:2px solid #30363d; background:#000; object-fit:contain; }
                 .row { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin:10px 0; }
-                button { padding:11px 14px; border:none; border-radius:10px; font-weight:bold; font-size:14px; cursor:pointer; color:#fff; }
+                button { padding:12px 16px; border:none; border-radius:10px; font-weight:bold; font-size:15px; cursor:pointer; color:#fff; }
                 .red { background:#da3633; } .blue { background:#1f6feb; } .green { background:#238636; } .gray { background:#30363d; } .orange { background:#d29922; }
                 input { padding:11px; border-radius:8px; border:1px solid #30363d; background:#161b22; color:#fff; width:62%; max-width:340px; font-size:14px; }
                 .hint { color:#8b949e; font-size:12px; margin-top:6px; }
               </style>
             </head>
             <body>
-              <h2>🛡 Страж Автодома — Прямой эфир</h2>
+              <h2>🛡 Страж Автодома v$ver — Прямой эфир</h2>
               <img id="liveImg" src="/stream" alt="Live Camera" />
               <div class="hint" id="fpsInfo">🟢 Прямой видеопоток (~15 FPS)</div>
               <div class="row">
@@ -542,7 +547,14 @@ class LiveMjpegServer(
             </html>
         """.trimIndent()
         val bytes = html.toByteArray(Charsets.UTF_8)
-        val header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        val header = (
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: text/html; charset=utf-8\r\n" +
+                "Cache-Control: no-store, no-cache, must-revalidate, max-age=0\r\n" +
+                "Pragma: no-cache\r\n" +
+                "Content-Length: ${bytes.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            )
         out.write(header.toByteArray())
         out.write(bytes)
         out.flush()

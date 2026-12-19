@@ -340,7 +340,12 @@ class MainActivity : AppCompatActivity() {
     private fun observeServiceState() {
         lifecycleScope.launch {
             GuardService.uiState.collectLatest { state ->
-                binding.tvLastEvent.text = state.lastEvent
+                val ver = try {
+                    packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                binding.tvLastEvent.text = "[v$ver] ${state.lastEvent}"
                 if (state.liveUrl.isNotBlank()) {
                     binding.tvLiveUrl.text = "📺 Live: ${state.liveUrl}"
                 } else {

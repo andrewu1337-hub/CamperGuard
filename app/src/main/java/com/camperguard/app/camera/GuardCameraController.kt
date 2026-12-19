@@ -81,6 +81,7 @@ class GuardCameraController(
     private val gridH = 24
     private var bgGrid: FloatArray? = null
     private var consecutiveMotionFrames: Int = 0
+    private var framesToSkipAfterBind: Int = 30
     private var ignoreMotionUntilMs: Long = 0L
     private var lastJpegCaptureMs: Long = 0L
 
@@ -99,18 +100,18 @@ class GuardCameraController(
     }
 
     /**
-     * Starts Dual-Camera Patrol: alternates between Back and Front cameras every ~5.5 seconds.
-     * Gives each camera 1.8s to settle auto-exposure, resets baseline, and watches for 3.7s
-     * so switching cameras NEVER causes a false alarm.
+     * Starts Dual-Camera Patrol: alternates between Back and Front cameras every 7 seconds.
+     * Skips the first 30 actual frames after every camera switch so Auto-Exposure settles 100%
+     * before taking a fresh baseline -> ZERO false alarms on camera switching.
      */
     fun startPatrol(isArmedProvider: () -> Boolean) {
         stopPatrol()
         patrolJob = scope.launch {
             while (isActive) {
-                delay(5500L)
+                delay(7000L)
                 if (!isArmedProvider() || isRecording || needJpegFrames || isTorchOn) continue
                 val nextFront = !isFrontCamera
-                switchCamera(useFront = nextFront, settleMs = 1800L)
+                switchCamera(useFront = nextFront, settleMs = 2200L)
             }
         }
     }
@@ -138,11 +139,12 @@ class GuardCameraController(
         }
     }
 
-    private fun bindUseCases(provider: ProcessCameraProvider, useFront: Boolean, settleMs: Long = 2000L) {
+    private fun bindUseCases(provider: ProcessCameraProvider, useFront: Boolean, settleMs: Long = 2200L) {
         provider.unbindAll()
         isFrontCamera = useFront
         bgGrid = null
         consecutiveMotionFrames = 0
+        framesToSkipAfterBind = 30
         latestJpegFrame = null
 
         val selector = if (useFront) {
@@ -201,6 +203,10 @@ class GuardCameraController(
             }
 
             if (!motionEnabled || now < ignoreMotionUntilMs) return
+            if (framesToSkipAfterBind > 0) {
+                framesToSkipAfterBind--
+                return
+            }
 
             val currentGrid = computeLuminanceGrid(image)
             val prev = bgGrid
@@ -219,23 +225,23 @@ class GuardCameraController(
             }
             val globalShift = (currSum - prevSum) / currentGrid.size
 
-            val pixelThreshold = (36f - (motionSensitivity * 0.24f)).coerceIn(10f, 36f)
-            val requiredChangedRatio = (0.15f - (motionSensitivity * 0.0011f)).coerceIn(0.03f, 0.15f)
+            val pixelThreshold = (42f - (motionSensitivity * 0.24f)).coerceIn(16f, 42f)
+            val requiredChangedRatio = (0.18f - (motionSensitivity * 0.0012f)).coerceIn(0.05f, 0.18f)
 
             var changedCells = 0
             for (i in currentGrid.indices) {
                 val diff = abs((currentGrid[i] - globalShift) - prev[i])
                 if (diff > pixelThreshold) changedCells++
-                prev[i] = prev[i] * 0.88f + currentGrid[i] * 0.12f
+                prev[i] = prev[i] * 0.85f + currentGrid[i] * 0.15f
             }
 
             val changedRatio = changedCells.toFloat() / currentGrid.size
             if (changedRatio >= requiredChangedRatio) {
                 consecutiveMotionFrames++
-                // Require 2 consecutive motion frames to eliminate single-frame sensor/AE glitches
-                if (consecutiveMotionFrames >= 2) {
+                // Require 3 consecutive motion frames to eliminate any camera/AE glitch
+                if (consecutiveMotionFrames >= 3) {
                     consecutiveMotionFrames = 0
-                    ignoreMotionUntilMs = now + 3000L
+                    ignoreMotionUntilMs = now + 3500L
                     val camLabel = if (isFrontCamera) "Передняя камера" else "Задняя камера"
                     onMotionDetected(changedRatio * 100f, camLabel)
                 }
