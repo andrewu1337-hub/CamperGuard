@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,8 +29,22 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk CamperGuard.apk
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: CamperGuard-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: CamperGuard.apk
+
+      - name: Publish Direct Download Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete v1.0.0 --yes 2>/dev/null || true
+          git push origin :refs/tags/v1.0.0 2>/dev/null || true
+          gh release create v1.0.0 CamperGuard.apk \
+            --title "CamperGuard v1.0.0 (APK)" \
+            --notes "Прямая ссылка для скачивания Страж Автодома (CamperGuard.apk) на Android / realme 16 5G."
+
