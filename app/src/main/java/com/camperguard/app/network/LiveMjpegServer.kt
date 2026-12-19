@@ -68,26 +68,38 @@ class LiveMjpegServer(
     }
 
     /**
-     * Prefers Wi-Fi / Hotspot interfaces (wlan0, ap0, swlan0) over carrier CGNAT (rmnet).
+     * Returns reachable Wi-Fi / Hotspot / Tailscale IPv4 address.
+     * Explicitly ignores 4G/5G carrier CLAT interfaces (192.0.0.x, rmnet, ccmni) which are unreachable.
      */
-    fun getLocalIpAddress(): String {
+    fun getLocalIpAddress(): String? {
         return try {
             val ifaces = NetworkInterface.getNetworkInterfaces().toList()
                 .filter { it.isUp && !it.isLoopback }
-            val wifiIface = ifaces.firstOrNull {
-                val n = it.name.lowercase()
-                n.startsWith("wlan") || n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("eth")
-            }
-            val preferredIp = wifiIface?.inetAddresses?.toList()
-                ?.firstOrNull { !it.isLoopbackAddress && it is Inet4Address }
-                ?.hostAddress
-            if (preferredIp != null) return preferredIp
+                .filter {
+                    val n = it.name.lowercase()
+                    !n.contains("rmnet") && !n.contains("ccmni") && !n.startsWith("v4-") && !n.startsWith("dummy")
+                }
 
-            ifaces.flatMap { it.inetAddresses.toList() }
-                .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }
-                ?.hostAddress ?: "127.0.0.1"
+            fun validIpv4(iface: NetworkInterface): String? =
+                iface.inetAddresses.toList()
+                    .firstOrNull { addr ->
+                        !addr.isLoopbackAddress && addr is Inet4Address &&
+                            !(addr.hostAddress ?: "").startsWith("192.0.0.") &&
+                            !(addr.hostAddress ?: "").startsWith("169.254.")
+                    }?.hostAddress
+
+            val preferred = ifaces.firstOrNull {
+                val n = it.name.lowercase()
+                n.startsWith("wlan") || n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("tun") || n.startsWith("tailscale")
+            }
+            if (preferred != null) {
+                val ip = validIpv4(preferred)
+                if (ip != null) return ip
+            }
+
+            ifaces.firstNotNullOfOrNull { validIpv4(it) }
         } catch (_: Exception) {
-            "127.0.0.1"
+            null
         }
     }
 

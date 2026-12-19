@@ -342,7 +342,9 @@ class MainActivity : AppCompatActivity() {
             GuardService.uiState.collectLatest { state ->
                 binding.tvLastEvent.text = state.lastEvent
                 if (state.liveUrl.isNotBlank()) {
-                    binding.tvLiveUrl.text = "📺 Live-поток: ${state.liveUrl}"
+                    binding.tvLiveUrl.text = "📺 Live: ${state.liveUrl}"
+                } else {
+                    binding.tvLiveUrl.text = "📶 4G/5G: смотрите через /watch в Telegram (Live нужен Wi-Fi)"
                 }
 
                 when (state.mode) {

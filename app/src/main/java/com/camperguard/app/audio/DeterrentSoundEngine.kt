@@ -131,7 +131,7 @@ class DeterrentSoundEngine(
         allowDelayedSiren: Boolean = true,
         sirenDelaySec: Int = 20
     ) {
-        stopSnoring()
+        // Keep snoring playing continuously even on detection and while the siren blasts!
         stopAlarm()
         isPlayingAudio = true
 

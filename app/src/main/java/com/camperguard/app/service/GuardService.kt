@@ -260,7 +260,6 @@ class GuardService : LifecycleService() {
         val sirenNote = if (fromCamera) " (сирена NL через 20 сек!)" else " (датчик — без сирены)"
         _uiState.value = _uiState.value.copy(
             mode = GuardMode.ALARM,
-            snoringActive = false,
             lastEvent = "[$ts] ТРЕВОГА: $reason$sirenNote"
         )
         updateNotification("🚨 ТРЕВОГА: $reason")
@@ -350,7 +349,8 @@ class GuardService : LifecycleService() {
         )
         server.start()
         liveServer = server
-        val url = "http://${server.getLocalIpAddress()}:${config.liveStreamPort}"
+        val ip = server.getLocalIpAddress()
+        val url = if (ip != null) "http://$ip:${config.liveStreamPort}" else ""
         _uiState.value = _uiState.value.copy(liveUrl = url)
     }
 
@@ -433,8 +433,14 @@ class GuardService : LifecycleService() {
                 }
 
                 "/live" -> {
-                    val url = _uiState.value.liveUrl.ifBlank { "Сервер трансляции выключен" }
-                    telegram.sendMessage("📺 Прямая трансляция (Wi-Fi / Tailscale VPN):\n$url\n\nЕсли вы в другой сети без VPN — используйте /watch или /video.")
+                    val liveIp = liveServer?.getLocalIpAddress()
+                    val url = if (liveIp != null) "http://$liveIp:${config.liveStreamPort}" else ""
+                    if (url.isNotBlank()) {
+                        _uiState.value = _uiState.value.copy(liveUrl = url)
+                        telegram.sendMessage("📺 Прямая трансляция (открывайте в Chrome/Safari, когда оба телефона в одном Wi-Fi или Tailscale):\n$url\n\nЧерез мобильный 4G/5G используйте /watch или /video.")
+                    } else {
+                        telegram.sendMessage("📶 Телефон сейчас на мобильном 4G/5G (без Wi-Fi).\nПрямая локальная ссылка доступна только по Wi-Fi или Tailscale.\nДля просмотра через 4G/5G напишите /watch или /video!")
+                    }
                 }
 
                 "/say" -> {
