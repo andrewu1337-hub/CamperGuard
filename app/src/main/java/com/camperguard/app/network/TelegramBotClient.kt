@@ -138,7 +138,9 @@ class TelegramBotClient(
 
     fun startCommandPolling(
         scope: CoroutineScope,
-        onCommand: suspend (command: String, args: String) -> Unit
+        cacheDir: File,
+        onCommand: suspend (command: String, args: String) -> Unit,
+        onVoiceMessage: suspend (voiceFile: File) -> Unit
     ) {
         stopCommandPolling()
         pollingJob = scope.launch(Dispatchers.IO) {
@@ -173,6 +175,16 @@ class TelegramBotClient(
                                         val cmd = parts[0].lowercase().substringBefore("@")
                                         val args = parts.getOrNull(1)?.trim() ?: ""
                                         onCommand(cmd, args)
+                                    } else if (msg.has("voice") || msg.has("audio")) {
+                                        val fileId = msg.optJSONObject("voice")?.optString("file_id")
+                                            ?: msg.optJSONObject("audio")?.optString("file_id")
+                                            ?: ""
+                                        if (fileId.isNotBlank()) {
+                                            val downloaded = downloadTelegramFile(fileId, cacheDir)
+                                            if (downloaded != null) {
+                                                onVoiceMessage(downloaded)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -184,6 +196,32 @@ class TelegramBotClient(
                     delay(4000L)
                 }
             }
+        }
+    }
+
+    private fun downloadTelegramFile(fileId: String, cacheDir: File): File? {
+        val token = tokenProvider()
+        if (token.isBlank()) return null
+        return try {
+            val infoReq = Request.Builder().url("${apiUrl("getFile")}?file_id=$fileId").get().build()
+            val filePath = client.newCall(infoReq).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val json = JSONObject(resp.body?.string() ?: return null)
+                json.optJSONObject("result")?.optString("file_path")
+            } ?: return null
+
+            val dlUrl = "https://api.telegram.org/file/bot$token/$filePath"
+            val dlReq = Request.Builder().url(dlUrl).get().build()
+            client.newCall(dlReq).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val bytes = resp.body?.bytes() ?: return null
+                val out = File(cacheDir, "tg_voice_${System.currentTimeMillis()}.ogg")
+                out.writeBytes(bytes)
+                out
+            }
+        } catch (e: Exception) {
+            Log.w("TelegramBot", "downloadTelegramFile failed: ${e.message}")
+            null
         }
     }
 

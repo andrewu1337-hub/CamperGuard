@@ -1,6 +1,13 @@
 package com.camperguard.app.network
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * - /api/flash?on=1|0, /api/yell, /api/snore?on=1|0, /api/say?text=...
  */
 class LiveMjpegServer(
+    private val context: Context,
     private val port: Int,
     private val scope: CoroutineScope,
     private val frameProvider: () -> ByteArray?,
@@ -130,6 +138,7 @@ class LiveMjpegServer(
 
                 when {
                     path.startsWith("/stream") -> serveMjpegStream(out)
+                    path.startsWith("/audio") -> serveLiveAudioStream(out)
                     path.startsWith("/snapshot.jpg") -> serveSnapshot(out)
                     path.startsWith("/api/flash") -> {
                         onFlashToggle(path.contains("on=1"))
@@ -222,6 +231,99 @@ class LiveMjpegServer(
         }
     }
 
+    /**
+     * Streams live 16kHz 16-bit mono PCM microphone audio as an infinite WAV stream
+     * so the owner can listen to the campervan interior live in Chrome/Safari/Firefox.
+     */
+    private fun serveLiveAudioStream(out: OutputStream) {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) {
+            sendText(out, "RECORD_AUDIO permission missing")
+            return
+        }
+
+        val sampleRate = 16000
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(3200)
+
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+        } catch (_: SecurityException) {
+            return
+        }
+
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            return
+        }
+
+        try {
+            val httpHeader = (
+                "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: audio/wav\r\n" +
+                    "Cache-Control: no-cache\r\n" +
+                    "Connection: close\r\n\r\n"
+                ).toByteArray()
+            out.write(httpHeader)
+            out.write(buildStreamingWavHeader(sampleRate, channels = 1, bitsPerSample = 16))
+            out.flush()
+
+            val buf = ByteArray(minBuf)
+            recorder.startRecording()
+            while (scope.isActive) {
+                val read = recorder.read(buf, 0, buf.size)
+                if (read > 0) {
+                    out.write(buf, 0, read)
+                    out.flush()
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try {
+                recorder.stop()
+                recorder.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun buildStreamingWavHeader(sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val blockAlign = channels * bitsPerSample / 8
+        val dataSize = 0x7FFFF000
+        val chunkSize = dataSize + 36
+        val h = ByteArray(44)
+        fun putStr(offset: Int, s: String) { for (i in s.indices) h[offset + i] = s[i].code.toByte() }
+        fun putIntLE(offset: Int, v: Int) {
+            h[offset] = (v and 0xFF).toByte()
+            h[offset + 1] = ((v ushr 8) and 0xFF).toByte()
+            h[offset + 2] = ((v ushr 16) and 0xFF).toByte()
+            h[offset + 3] = ((v ushr 24) and 0xFF).toByte()
+        }
+        fun putShortLE(offset: Int, v: Int) {
+            h[offset] = (v and 0xFF).toByte()
+            h[offset + 1] = ((v ushr 8) and 0xFF).toByte()
+        }
+        putStr(0, "RIFF"); putIntLE(4, chunkSize); putStr(8, "WAVE")
+        putStr(12, "fmt "); putIntLE(16, 16); putShortLE(20, 1)
+        putShortLE(22, channels); putIntLE(24, sampleRate); putIntLE(28, byteRate)
+        putShortLE(32, blockAlign); putShortLE(34, bitsPerSample)
+        putStr(36, "data"); putIntLE(40, dataSize)
+        return h
+    }
+
     private fun sendText(out: OutputStream, body: String) {
         val resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
         out.write(resp.toByteArray())
@@ -250,6 +352,10 @@ class LiveMjpegServer(
               <h2>🛡 Страж Автодома — Прямой эфир</h2>
               <img id="liveImg" src="/stream" alt="Live Camera" />
               <div class="hint" id="fpsInfo">🟢 Прямой видеопоток (~15 FPS)</div>
+              <div class="row">
+                <button class="green" id="btnAudio" onclick="toggleAudio()">🎧 Слушать звук из автодома</button>
+              </div>
+              <audio id="liveAudio" style="width:100%;max-width:420px;margin:6px auto;display:none;" controls></audio>
               <div class="row">
                 <button class="orange" onclick="switchCam(0)">📷 Задняя камера</button>
                 <button class="orange" onclick="switchCam(1)">🤳 Передняя камера</button>
@@ -292,6 +398,27 @@ class LiveMjpegServer(
                   }
                   nextFrame();
                 };
+                let audioOn = false;
+                function toggleAudio() {
+                  const a = document.getElementById('liveAudio');
+                  const b = document.getElementById('btnAudio');
+                  if (!audioOn) {
+                    audioOn = true;
+                    a.style.display = 'block';
+                    a.src = '/audio?t=' + Date.now();
+                    a.play().catch(() => {});
+                    b.textContent = '🔇 Выключить звук';
+                    b.className = 'gray';
+                  } else {
+                    audioOn = false;
+                    a.pause();
+                    a.removeAttribute('src');
+                    a.load();
+                    a.style.display = 'none';
+                    b.textContent = '🎧 Слушать звук из автодома';
+                    b.className = 'green';
+                  }
+                }
                 function switchCam(f) {
                   info.textContent = '🔄 Переключаю камеру...';
                   fetch('/api/camera?front=' + f);

@@ -170,6 +170,40 @@ class DeterrentSoundEngine(
         }
     }
 
+    /**
+     * Plays a downloaded Telegram voice message (.ogg) at 100% volume through the campervan speaker.
+     */
+    fun playVoiceFile(file: java.io.File, onDone: () -> Unit = {}) {
+        scope.launch(Dispatchers.IO) {
+            isPlayingAudio = true
+            try {
+                forceMaxVolume()
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    setDataSource(file.absolutePath)
+                    setVolume(1.0f, 1.0f)
+                    prepare()
+                }
+                mp.setOnCompletionListener {
+                    try { it.release() } catch (_: Exception) {}
+                    try { file.delete() } catch (_: Exception) {}
+                    isPlayingAudio = false
+                    onDone()
+                }
+                mp.start()
+            } catch (_: Exception) {
+                isPlayingAudio = false
+                try { file.delete() } catch (_: Exception) {}
+                onDone()
+            }
+        }
+    }
+
     fun speakCustomPhrase(text: String) {
         if (isSnoringActive) stopSnoring()
         scope.launch(Dispatchers.IO) {

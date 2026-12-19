@@ -331,6 +331,7 @@ class GuardService : LifecycleService() {
     private fun startLiveServerIfEnabled() {
         if (!config.liveStreamEnabled) return
         val server = LiveMjpegServer(
+            context = this,
             port = config.liveStreamPort,
             scope = lifecycleScope,
             frameProvider = { cameraController.latestJpegFrame },
@@ -355,7 +356,10 @@ class GuardService : LifecycleService() {
     }
 
     private fun startTelegramPolling() {
-        telegram.startCommandPolling(lifecycleScope) { cmd, args ->
+        telegram.startCommandPolling(
+            scope = lifecycleScope,
+            cacheDir = cacheDir,
+            onCommand = { cmd, args ->
             when (cmd) {
                 "/start", "/help" -> {
                     telegram.sendMessage(
@@ -366,6 +370,7 @@ class GuardService : LifecycleService() {
                             "/watch — серия живых фото каждые 3 сек (36 сек)\n" +
                             "/live — ссылка на прямую видеотрансляцию\n" +
                             "/say <текст> — крикнуть фразу через динамик\n" +
+                            "🎤 Голосовое сообщение боту — сразу проиграет ваш живой голос на 100% громкости!\n" +
                             "/yell — включить сирену, крик и вспышку\n" +
                             "/snore on | off — включить/выключить храп\n" +
                             "/flash on | off — включить/выключить вспышку\n" +
@@ -489,7 +494,12 @@ class GuardService : LifecycleService() {
                     )
                 }
             }
-        }
+        },
+            onVoiceMessage = { voiceFile ->
+                soundEngine.playVoiceFile(voiceFile)
+                telegram.sendMessage("📢 Ваше голосовое воспроизведено в автодоме на 100% громкости!")
+            }
+        )
     }
 
     private fun startBatteryMonitor() {
