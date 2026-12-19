@@ -463,6 +463,13 @@ class MainActivity : AppCompatActivity() {
         val lp = window.attributes
         lp.screenBrightness = if (enable) 0.01f else -1f
         window.attributes = lp
+        // Pin app to screen (blocks Home, Recents, status bar & exit) when PIN is set!
+        if (config.lockPinCode.isNotBlank()) {
+            try {
+                if (enable) startLockTask() else stopLockTask()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun simpleSeek(onProgress: (Int) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
