@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Страж Автодома</string>
+    <string name="status_disarmed">ОХРАНА ВЫКЛЮЧЕНА</string>
+    <string name="status_arming">ПОСТАНОВКА НА ОХРАНУ...</string>
+    <string name="status_armed">АВТОДОМ ПОД ОХРАНОЙ</string>
+    <string name="status_alarm">ТРЕВОГА! ПРОНИКНОВЕНИЕ!</string>
+    <string name="btn_arm">ВКЛЮЧИТЬ ОХРАНУ</string>
+    <string name="btn_disarm">СНЯТЬ С ОХРАНЫ</string>
+    <string name="btn_stealth">ЧЁРНЫЙ ЭКРАН (СКРЫТНО)</string>
+    <string name="btn_test_alarm">ТЕСТ ТРЕВОГИ И ВСПЫШКИ</string>
+    <string name="btn_test_snore">ТЕСТ ХРАПА</string>
+</resources>
